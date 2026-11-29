@@ -9,6 +9,9 @@ use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 use tokio_tungstenite::tungstenite::Message;
 
+/// 브라우저와 서버처럼 Nagle을 끕니다. 켜 두면 작은 입력 프레임이 묶여 브라우저에 없는 송신 흔들림이 생깁니다.
+const NODELAY: bool = true;
+
 /// 브라우저의 requestAnimationFrame 간격 (60Hz)
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -87,7 +90,7 @@ pub async fn run_client(
         name: name.clone(),
         ..Outcome::default()
     };
-    let ws = match tokio_tungstenite::connect_async(url.as_str()).await {
+    let ws = match tokio_tungstenite::connect_async_with_config(url.as_str(), None, NODELAY).await {
         Ok((ws, _)) => ws,
         Err(e) => {
             out.disconnected = Some(format!("접속 실패: {e}"));
@@ -175,7 +178,7 @@ pub async fn run_fast_sender(
     secs: f64,
     half_period_ms: u64,
 ) -> (f64, Option<String>) {
-    let ws = match tokio_tungstenite::connect_async(url.as_str()).await {
+    let ws = match tokio_tungstenite::connect_async_with_config(url.as_str(), None, NODELAY).await {
         Ok((ws, _)) => ws,
         Err(e) => return (0.0, Some(format!("접속 실패: {e}"))),
     };

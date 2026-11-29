@@ -39,6 +39,8 @@ export interface DebugInfo {
   arrival_spread_ms: number;
   interp_margin_ms: number | null;
   server_tick_rate: number;
+  injected_lag_ms: number;
+  injected_jitter_ms: number;
   fps: number;
 }
 

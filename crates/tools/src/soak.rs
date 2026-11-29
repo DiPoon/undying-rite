@@ -79,10 +79,16 @@ pub fn run(opts: SoakOptions) -> Result<bool, String> {
         map_path: opts.map_path.clone(),
         default_lag: LagSpec::default(),
     };
-    let tick_rate = server::Setup::load(&opts.config_path, &opts.map_path)?
-        .cfg
-        .sim
-        .tick_rate;
+    let setup = server::Setup::load(&opts.config_path, &opts.map_path)?;
+    let tick_rate = setup.cfg.sim.tick_rate;
+    // 방 정원을 넘는 클라이언트는 입장을 거절당해, 코드 상태와 상관없이 판정이 실패합니다.
+    let capacity = setup.cfg.room_capacity();
+    if opts.clients > capacity {
+        return Err(format!(
+            "--clients {}가 방 정원 {capacity}(round.survivor_count + 1)보다 많습니다",
+            opts.clients
+        ));
+    }
     server::set_quiet(true);
     let (server, stop) = spawn_server(server_opts)?;
     let url = format!(

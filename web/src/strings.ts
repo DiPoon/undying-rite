@@ -27,8 +27,7 @@ export const S = {
   } as Record<string, string>,
   rejectUnknown: '입장이 거절되었습니다.',
 
-  lagNotice: (lag: string, jitter: string) => `지연 주입: 왕복 ${lag}ms ± ${jitter}ms`,
-  serverDefault: '(서버 기본값)',
+  lagNotice: (lag: number, jitter: number) => `지연 주입: 왕복 ${lag}ms ± ${jitter}ms`,
 
   debug: {
     room: '방',

@@ -59,7 +59,7 @@ determinism() {
 web_boundary() {
   command -v rg >/dev/null || { echo "rg(ripgrep)가 없어 검사할 수 없습니다."; return 1; }
   local hits rc
-  hits="$(rg -n --glob '!wasm/**' -e 'Math\.' -e '\b(atan2|sqrt|hypot|sin|cos|tan)\s*\(' -e 'setInterval|setTimeout' web/src)"
+  hits="$(rg -n --glob '!web/src/wasm/**' -e 'Math\.' -e '\b(atan2|sqrt|hypot|sin|cos|tan)\s*\(' -e 'setInterval|setTimeout' web/src)"
   rc=$?
   # rg는 찾으면 0, 못 찾으면 1, 오류(잘못된 패턴, 경로 없음)면 2를 돌려줍니다.
   case $rc in

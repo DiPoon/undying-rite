@@ -3,6 +3,7 @@
 
 use crate::Setup;
 use crate::input_queue::{InputQueue, QueueParams, QueueStats};
+use crate::lag::LagSpec;
 use crate::stats::{Distribution, Samples};
 use serde::Serialize;
 use shared::SimParams;
@@ -24,6 +25,8 @@ pub enum RoomMsg {
     Join {
         name: String,
         out: mpsc::Sender<String>,
+        /// 이 연결에 넣는 지연. 환영 메시지로 클라이언트에 알려 줍니다.
+        lag: LagSpec,
         reply: oneshot::Sender<JoinReply>,
     },
     Input {
@@ -106,7 +109,7 @@ struct Room {
 /// 방 채널의 크기. 연결 태스크가 넣는 쪽이고, 차면 그 연결이 기다립니다.
 const ROOM_CHANNEL: usize = 1024;
 
-/// `idle_close`는 아무도 들어오지 않은 방을 닫기까지의 시간입니다. 연결의 입장 대기 시간과 맞추려고
+/// `idle_close`는 아무도 들어오지 않은 방을 닫기까지의 시간(`net.room_idle_close`)입니다. 다른 연결 제한값처럼
 /// 방마다 다시 읽은 설정이 아니라 서버를 띄울 때의 값을 받습니다.
 pub fn spawn_room(
     code: String,
@@ -204,8 +207,13 @@ impl Room {
 
     fn handle(&mut self, msg: RoomMsg) {
         match msg {
-            RoomMsg::Join { name, out, reply } => {
-                let result = self.join(name, out);
+            RoomMsg::Join {
+                name,
+                out,
+                lag,
+                reply,
+            } => {
+                let result = self.join(name, out, lag);
                 let _ = reply.send(result);
             }
             RoomMsg::Input { player, seq, input } => {
@@ -233,7 +241,7 @@ impl Room {
         }
     }
 
-    fn join(&mut self, name: String, out: mpsc::Sender<String>) -> JoinReply {
+    fn join(&mut self, name: String, out: mpsc::Sender<String>, lag: LagSpec) -> JoinReply {
         if self.players.len() >= self.setup.cfg.room_capacity() {
             return JoinReply::Full;
         }
@@ -248,6 +256,8 @@ impl Room {
             room: self.code.clone(),
             balance: self.setup.balance_text.clone(),
             map: self.setup.map_text.clone(),
+            lag_ms: lag.rtt_ms,
+            jitter_ms: lag.jitter_ms,
         };
         self.players.insert(
             id,

@@ -5,7 +5,7 @@ use crate::sim::{Character, CharacterInput, InputError, OtherCharacter, PlayerId
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub const ROOM_CODE_MAX_CHARS: usize = 12;
 pub const NAME_MAX_CHARS: usize = 16;
@@ -39,6 +39,9 @@ pub enum ServerMsg {
         balance: String,
         /// 맵 텍스트 원문
         map: String,
+        /// 서버가 이 연결에 실제로 넣는 지연(왕복 ms)과 흔들림(± ms). 주소의 값을 서버가 검증하고 자른 결과입니다.
+        lag_ms: u32,
+        jitter_ms: u32,
     },
     Rejected {
         reason: RejectReason,

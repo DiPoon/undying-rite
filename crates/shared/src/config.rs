@@ -83,6 +83,7 @@ pub struct NetSection {
     pub send_queue_max: u32,
     pub write_timeout: f64,
     pub join_timeout: f64,
+    pub room_idle_close: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,22 +185,25 @@ impl BalanceConfig {
             0.5,
             600.0,
         );
-        c.u("net.input_max_per_tick", n.input_max_per_tick, 1, 8);
+        // 아래 세 값과 input_queue_max의 교차 검사는 모두 따라잡기를 살려 두기 위한 것입니다. 따라잡기가 없으면
+        // 클라이언트 시계가 조금만 빨라도 대기열이 상한까지 찬 뒤 오래된 입력을 버려 예측이 어긋납니다.
+        // 한 틱에 입력을 둘 이상 쓸 수 있어야 하고, 여유분이 입력 두 개분은 모여야 하며, 그 여유분이 쌓여야 합니다.
+        c.u("net.input_max_per_tick", n.input_max_per_tick, 2, 8);
         c.u("net.input_max_substitute", n.input_max_substitute, 0, 60);
         c.f(
             "net.input_drift_allowance",
             n.input_drift_allowance,
-            0.0,
+            0.001,
             0.2,
         );
-        // 한 틱에 입력을 둘 쓰려면 여유분이 입력 두 개분은 모여야 합니다. 2보다 작으면 따라잡기가 사라져서
-        // 클라이언트 시계가 조금만 빨라도 대기열이 넘칩니다.
         c.f("net.input_burst", n.input_burst, 2.0, 30.0);
         c.u("net.input_queue_max", n.input_queue_max, 1, 1000);
-        if n.input_queue_max < n.input_buffer_target {
+        // 버퍼를 늘린 목표보다 대기열이 길어질 수 있어야 그 목표를 넘은 입력을 따라잡을 수 있습니다.
+        if n.input_queue_max <= n.input_buffer_target + n.input_buffer_grow_max {
             c.0.push(format!(
-                "net.input_queue_max = {}는 net.input_buffer_target = {} 이상이어야 합니다",
-                n.input_queue_max, n.input_buffer_target
+                "net.input_queue_max = {}는 net.input_buffer_target + net.input_buffer_grow_max = {}보다 커야 합니다",
+                n.input_queue_max,
+                n.input_buffer_target + n.input_buffer_grow_max
             ));
         }
         c.u("net.max_catchup_ticks", n.max_catchup_ticks, 1, 60);
@@ -220,6 +224,7 @@ impl BalanceConfig {
         c.u("net.send_queue_max", n.send_queue_max, 8, 100_000);
         c.f("net.write_timeout", n.write_timeout, 0.1, 60.0);
         c.f("net.join_timeout", n.join_timeout, 0.5, 120.0);
+        c.f("net.room_idle_close", n.room_idle_close, 0.5, 600.0);
         let cl = &self.client;
         c.f("client.interp_delay", cl.interp_delay, 0.0, 2.0);
         c.f(

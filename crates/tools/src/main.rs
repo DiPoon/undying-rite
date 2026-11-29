@@ -1,7 +1,7 @@
 //! 개발 도구 (저장소 루트에서 실행)
 //!   tools soak [--clients 4] [--lag-ms 150] [--jitter-ms 30] [--secs 60]
 //!   tools determinism [--seed 20261127] [--ticks 3000]
-//!   tools bots --url ws://127.0.0.1:8080/ws --room ABC [--clients 2] [--secs 600]
+//!   tools clients --url ws://127.0.0.1:8080/ws --room ABC [--clients 2] [--secs 600]
 
 mod soak;
 mod testclient;
@@ -18,7 +18,7 @@ const USAGE: &str = "\
       서버를 이 프로세스 안에 띄우고 테스트 클라이언트로 M0 자동 확인을 합니다. 실패하면 종료 코드 1.
   tools determinism [--seed 20261127] [--ticks 3000]
       정해진 입력열을 돌려 상태 해시를 출력합니다. WebAssembly 빌드의 결과와 비교하는 데 씁니다.
-  tools bots --url ws://127.0.0.1:8080/ws --room 방코드 [--clients 2] [--secs 600] [--lag-ms 0] [--jitter-ms 0]
+  tools clients --url ws://127.0.0.1:8080/ws --room 방코드 [--clients 2] [--secs 600] [--lag-ms 0] [--jitter-ms 0]
       이미 떠 있는 서버의 방에 무작위로 움직이는 테스트 클라이언트를 넣습니다. 끝나면 예측 오차를 출력합니다.
 공통: [--config config/balance.toml] [--map maps/test.txt]";
 
@@ -80,7 +80,7 @@ fn run() -> Result<bool, String> {
             println!("{}", r.to_line());
             Ok(true)
         }
-        "bots" => {
+        "clients" => {
             let url = args.0.get("url").cloned().ok_or("--url이 필요합니다")?;
             let room = args.0.get("room").cloned().ok_or("--room이 필요합니다")?;
             let clients: usize = args.num("clients", 2)?;
@@ -109,7 +109,7 @@ fn run() -> Result<bool, String> {
                         tokio::spawn(run_client(
                             url.clone(),
                             room.clone(),
-                            format!("봇{}", i + 1),
+                            format!("시험{}", i + 1),
                             secs,
                             Pattern::RandomWalk {
                                 seed: 100 + i as u64,
@@ -130,7 +130,7 @@ fn run() -> Result<bool, String> {
             });
             let (outcomes, panics) = outcomes;
             for p in &panics {
-                println!("봇 태스크 실패: {p}");
+                println!("클라이언트 태스크 실패: {p}");
             }
             for o in &outcomes {
                 let p = &o.report.prediction;

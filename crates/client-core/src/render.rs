@@ -100,6 +100,9 @@ pub struct DebugInfo {
     pub interp_margin_ms: Option<f64>,
     /// 서버 틱이 이 클라이언트의 시계로 초당 몇 번 도는지 (명목값은 설정의 tick_rate)
     pub server_tick_rate: f64,
+    /// 서버가 이 연결에 실제로 넣는 지연 (왕복 ms, 흔들림 ± ms). 0이면 넣지 않음
+    pub injected_lag_ms: u32,
+    pub injected_jitter_ms: u32,
     pub fps: f64,
 }
 

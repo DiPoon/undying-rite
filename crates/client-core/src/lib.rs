@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 const RECENT_ERROR_WINDOW_MS: f64 = 5000.0;
 /// 그릴 상태를 JSON으로 만들지 못했을 때의 마지막 대체값. `RenderState`의 모든 필드를 갖춥니다.
-const FALLBACK_RENDER_JSON: &str = r#"{"status":"error","reject":null,"error":"render_json 실패","map_rev":0,"room":null,"camera":null,"characters":[],"debug":{"rtt_ms":null,"server_tick":null,"render_delay_ms":null,"pending_inputs":0,"seq":0,"ack":0,"last_error_cm":0.0,"recent_max_error_cm":0.0,"visual_offset_cm":0.0,"snaps":0,"interp_starved_pct":0.0,"recent_starved_pct":0.0,"arrival_spread_ms":0.0,"interp_margin_ms":null,"server_tick_rate":0.0,"fps":0.0}}"#;
+const FALLBACK_RENDER_JSON: &str = r#"{"status":"error","reject":null,"error":"render_json 실패","map_rev":0,"room":null,"camera":null,"characters":[],"debug":{"rtt_ms":null,"server_tick":null,"render_delay_ms":null,"pending_inputs":0,"seq":0,"ack":0,"last_error_cm":0.0,"recent_max_error_cm":0.0,"visual_offset_cm":0.0,"snaps":0,"interp_starved_pct":0.0,"recent_starved_pct":0.0,"arrival_spread_ms":0.0,"interp_margin_ms":null,"server_tick_rate":0.0,"injected_lag_ms":0,"injected_jitter_ms":0,"fps":0.0}}"#;
 /// 최근 보간 멈춤 비율을 내는 이동 평균의 시간 상수
 const RECENT_STARVED_MS: f64 = 5000.0;
 
@@ -64,6 +64,8 @@ struct Session {
     last_render_ms: Option<f64>,
     recent_starved: f64,
     states_received: u64,
+    /// 서버가 이 연결에 넣는 지연 (왕복 ms, 흔들림 ± ms)
+    injected_lag: (u32, u32),
 }
 
 /// 도구가 예측 품질을 숫자로 확인할 때 쓰는 요약
@@ -165,7 +167,15 @@ impl Client {
                 room,
                 balance,
                 map,
-            } => self.on_welcome(version, player_id, room, &balance, &map),
+                lag_ms,
+                jitter_ms,
+            } => {
+                let r = self.on_welcome(version, player_id, room, &balance, &map);
+                if let Some(s) = self.session.as_mut() {
+                    s.injected_lag = (lag_ms, jitter_ms);
+                }
+                r
+            }
             ServerMsg::Rejected { reason } => {
                 self.status = Status::Rejected;
                 self.reject = Some(reason);
@@ -268,6 +278,7 @@ impl Client {
             server_distance_m: 0.0,
             last_render_ms: None,
             recent_starved: 0.0,
+            injected_lag: (0, 0),
             states_received: 0,
         });
         self.status = Status::Joined;
@@ -619,6 +630,7 @@ impl Session {
         rs.debug.visual_offset_cm = self.predictor.visual_offset().length() * 100.0;
         rs.debug.snaps = stats.snaps;
         rs.debug.recent_starved_pct = self.recent_starved * 100.0;
+        (rs.debug.injected_lag_ms, rs.debug.injected_jitter_ms) = self.injected_lag;
         rs.debug.interp_margin_ms = match (self.remote.newest_tick(), self.playback.tick()) {
             (Some(n), Some(p)) => Some((n as f64 - p) / self.ticks_per_ms()),
             _ => None,
@@ -648,6 +660,8 @@ mod tests {
             room: "T".into(),
             balance: balance.into(),
             map: map.into(),
+            lag_ms: 0,
+            jitter_ms: 0,
         })
         .unwrap();
         let mut c = Client::new();

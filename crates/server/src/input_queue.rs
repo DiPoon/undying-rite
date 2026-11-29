@@ -79,6 +79,8 @@ pub struct InputQueue {
     last_input: CharacterInput,
     credit: i64,
     primed: bool,
+    /// 한 번이라도 버퍼를 채운 적이 있는지. 처음 채우는 동안은 밀린 것이 아니라 버퍼를 만드는 중입니다.
+    ever_primed: bool,
     substitutes: u32,
     extra: usize,
     grow_pending: bool,
@@ -116,6 +118,14 @@ impl InputQueue {
             .min(p.queue_max as u64);
     }
 
+    /// 버퍼를 다시 채우느라 칸을 쓰지 않은 틱. 그동안 도착한 입력은 나중에 목표보다 길게 쌓이므로,
+    /// 건너뛴 틱처럼 그만큼 따라잡을 수 있게 합니다. 처음 채우는 동안은 버퍼를 만드는 중이라 해당하지 않습니다.
+    fn allow_catchup_for_unused_tick(&mut self, p: &QueueParams) {
+        if self.ever_primed {
+            self.skip_ticks(1, p);
+        }
+    }
+
     /// 마지막으로 쓴 칸의 일련번호
     pub fn ack(&self) -> u32 {
         self.ack
@@ -150,8 +160,10 @@ impl InputQueue {
         if !self.primed {
             if self.queue.len() >= p.buffer_target.max(1) {
                 self.primed = true;
+                self.ever_primed = true;
                 self.substitutes = 0;
             } else {
+                self.allow_catchup_for_unused_tick(p);
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
                 return vec![self.last_input];
@@ -211,6 +223,7 @@ impl InputQueue {
             } else {
                 self.stats.rebuffers += 1;
                 self.primed = false;
+                self.allow_catchup_for_unused_tick(p);
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
                 out.push(self.last_input);
@@ -438,6 +451,53 @@ mod tests {
         }
         assert!(q.len() <= p.buffer_target + 1, "대기열 {}", q.len());
         assert_eq!(q.stats.starved_ticks, 0);
+    }
+
+    #[test]
+    fn backlog_after_a_rebuffer_is_caught_up_quickly() {
+        // 리뷰의 예: 클라이언트→서버 방향이 15틱 멈췄다가 밀린 입력이 한꺼번에 도착
+        let p = params();
+        let mut q = InputQueue::default();
+        let mut seq = 0;
+        let mut push = |q: &mut InputQueue, k: usize| {
+            for _ in 0..k {
+                seq += 1;
+                q.push(seq, input(1), &p);
+            }
+        };
+        push(&mut q, 2);
+        for _ in 0..50 {
+            take(&mut q, &p);
+            push(&mut q, 1);
+        }
+        for _ in 0..15 {
+            take(&mut q, &p);
+        }
+        assert!(q.stats.rebuffers >= 1, "{:?}", q.stats);
+        push(&mut q, 15);
+        for _ in 0..20 {
+            take(&mut q, &p);
+            push(&mut q, 1);
+        }
+        assert!(
+            q.len() <= p.buffer_target + 1,
+            "대기열 {} {:?}",
+            q.len(),
+            q.stats
+        );
+    }
+
+    #[test]
+    fn first_priming_does_not_grant_catchup() {
+        let p = params();
+        let mut q = InputQueue::default();
+        for _ in 0..10 {
+            take(&mut q, &p);
+        }
+        assert_eq!(
+            q.skipped_allowance, 0,
+            "처음 버퍼를 만드는 동안은 밀린 것이 아님"
+        );
     }
 
     #[test]

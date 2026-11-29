@@ -36,7 +36,7 @@ function fmt(v: number | null, digits: number, unit: string): string {
   return v === null ? S.debug.none : `${v.toFixed(digits)} ${unit}`;
 }
 
-function debugText(room: string | null, d: DebugInfo, lagNote: string | null): string {
+function debugText(room: string | null, d: DebugInfo): string {
   const D = S.debug;
   const lines = [
     `${D.room}: ${room ?? D.none}`,
@@ -53,7 +53,9 @@ function debugText(room: string | null, d: DebugInfo, lagNote: string | null): s
     `${D.tickRate}: ${d.server_tick_rate.toFixed(2)}${D.perSecond}`,
     `${D.fps}: ${d.fps.toFixed(0)}`,
   ];
-  if (lagNote) lines.unshift(lagNote);
+  if (d.injected_lag_ms !== 0 || d.injected_jitter_ms !== 0) {
+    lines.unshift(S.lagNotice(d.injected_lag_ms, d.injected_jitter_ms));
+  }
   return lines.join('\n');
 }
 
@@ -85,10 +87,6 @@ async function play(room: string, name: string): Promise<void> {
   // 주소에 lag/jitter가 있을 때만 넘깁니다. 없으면 서버의 --lag-ms, --jitter-ms 기본값이 적용됩니다.
   const lag = params.get('lag');
   const jitter = params.get('jitter');
-  const lagNote =
-    lag !== null || jitter !== null
-      ? S.lagNotice(lag ?? S.serverDefault, jitter ?? S.serverDefault)
-      : null;
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   const query = new URLSearchParams();
   if (lag !== null) query.set('lag_ms', lag);
@@ -123,7 +121,7 @@ async function play(room: string, name: string): Promise<void> {
       if (map) renderer.setMap(map);
     }
     renderer.draw(rs);
-    if (frameNo++ % 6 === 0) debugEl.textContent = debugText(rs.room, rs.debug, lagNote);
+    if (frameNo++ % 6 === 0) debugEl.textContent = debugText(rs.room, rs.debug);
 
     if (rs.status === 'rejected') {
       const code = rs.reject?.code ?? '';

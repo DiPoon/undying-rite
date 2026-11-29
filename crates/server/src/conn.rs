@@ -73,18 +73,19 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
         let _ = timeout(write_timeout, sink.close()).await;
     });
 
-    let (room, player) = match join_room(&app, &room_code, &name, out_tx.clone(), conn_id).await {
-        Ok(v) => v,
-        Err(reason) => {
-            // 소켓은 writer가 가지고 있으므로 거절 메시지도 같은 길로 보냅니다.
-            if let Ok(text) = protocol::encode(&ServerMsg::Rejected { reason }) {
-                let _ = out_tx.send(text).await;
+    let (room, player) =
+        match join_room(&app, &room_code, &name, out_tx.clone(), lag, conn_id).await {
+            Ok(v) => v,
+            Err(reason) => {
+                // 소켓은 writer가 가지고 있으므로 거절 메시지도 같은 길로 보냅니다.
+                if let Ok(text) = protocol::encode(&ServerMsg::Rejected { reason }) {
+                    let _ = out_tx.send(text).await;
+                }
+                drop(out_tx);
+                let _ = writer.await;
+                return;
             }
-            drop(out_tx);
-            let _ = writer.await;
-            return;
-        }
-    };
+        };
     drop(out_tx);
     crate::log!(
         "[연결 {conn_id}] {name} → 방 {room_code} (지연 {}±{}ms)",
@@ -110,16 +111,17 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
     let mut last_refill = Instant::now();
     let mut writer_done = false;
     let reason = loop {
-        let text = tokio::select! {
-            t = next_text(&mut stream) => t,
+        let frame = tokio::select! {
+            f = next_frame(&mut stream) => f,
             _ = &mut writer, if !writer_done => {
                 writer_done = true;
                 break "보내기 실패 또는 쓰기 시간 초과";
             }
         };
-        let Some(text) = text else {
+        let Some(frame) = frame else {
             break "연결 끊김";
         };
+        // 제어 프레임(Ping/Pong)도 서버가 받아 처리하는 것이므로 같은 한도로 셉니다.
         let now = Instant::now();
         tokens = (tokens + (now - last_refill).as_secs_f64() * refill_per_sec).min(burst);
         last_refill = now;
@@ -127,6 +129,9 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
             break "초당 메시지 수 초과";
         }
         tokens -= 1.0;
+        let Frame::Text(text) = frame else {
+            continue;
+        };
         let msg = match protocol::decode_client(&text, max_bytes) {
             Ok(m) => m,
             Err(_) => break "잘못된 메시지",
@@ -157,6 +162,7 @@ async fn join_room(
     code: &str,
     name: &str,
     out: mpsc::Sender<String>,
+    lag: LagSpec,
     conn_id: u64,
 ) -> Result<(RoomHandle, PlayerId), RejectReason> {
     let rooms = app.rooms();
@@ -188,7 +194,7 @@ async fn join_room(
                     Some(h) => h.clone(),
                     None => {
                         let id = app.next_id();
-                        let idle_close = Duration::from_secs_f64(app.net().join_timeout * 2.0);
+                        let idle_close = Duration::from_secs_f64(app.net().room_idle_close);
                         let h =
                             spawn_room(code.to_string(), id, setup, id, app.rooms(), idle_close);
                         rooms.insert(code.to_string(), h.clone());
@@ -203,6 +209,7 @@ async fn join_room(
             .send(RoomMsg::Join {
                 name: name.to_string(),
                 out: out.clone(),
+                lag,
                 reply: reply_tx,
             })
             .await;
@@ -228,13 +235,28 @@ async fn reject(
     let _ = sink.close().await;
 }
 
-/// 다음 글자 메시지. 연결이 끝나면 `None`. 이진 메시지는 받지 않습니다.
+/// 다음 글자 메시지. 제어 프레임은 건너뜁니다. 입장 메시지를 기다릴 때만 쓰고, 입장 뒤에는 `next_frame`으로
+/// 제어 프레임까지 메시지 수 제한에 셉니다.
 async fn next_text(stream: &mut futures_util::stream::SplitStream<WebSocket>) -> Option<String> {
     loop {
-        match stream.next().await? {
-            Ok(Message::Text(t)) => return Some(t.as_str().to_owned()),
-            Ok(Message::Ping(_) | Message::Pong(_)) => continue,
-            Ok(Message::Binary(_) | Message::Close(_)) | Err(_) => return None,
+        match next_frame(stream).await? {
+            Frame::Text(t) => return Some(t),
+            Frame::Control => continue,
         }
+    }
+}
+
+enum Frame {
+    Text(String),
+    /// Ping/Pong. 응답은 WebSocket 라이브러리가 합니다.
+    Control,
+}
+
+/// 다음 프레임. 연결이 끝나면 `None`. 이진 메시지는 받지 않습니다.
+async fn next_frame(stream: &mut futures_util::stream::SplitStream<WebSocket>) -> Option<Frame> {
+    match stream.next().await? {
+        Ok(Message::Text(t)) => Some(Frame::Text(t.as_str().to_owned())),
+        Ok(Message::Ping(_) | Message::Pong(_)) => Some(Frame::Control),
+        Ok(Message::Binary(_) | Message::Close(_)) | Err(_) => None,
     }
 }

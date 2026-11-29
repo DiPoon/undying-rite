@@ -62,10 +62,10 @@
 | 브라우저 껍데기 개발 서버 | 서버를 띄운 채 `npm --prefix web run dev` → `http://localhost:5173/` (`/ws`는 8080으로 넘어감. Windows 편집기로 고친 파일까지 감시하려면 `UR_POLL=1`) |
 | WebAssembly만 다시 빌드 | `bash scripts/build-wasm.sh` (`web/src/wasm/`에 씀) |
 | 화면 없는 시험 | `cargo run -q -p tools -- soak [--clients 4] [--lag-ms 150] [--jitter-ms 30] [--secs 60]` — 서버를 프로세스 안에 띄우고 테스트 클라이언트로 예측 오차, 서버 틱 분포, 입력 두 배 클라이언트, 시계가 다른 클라이언트를 확인. 실패하면 종료 코드 1 |
-| 떠 있는 서버에 봇 넣기 | `cargo run -q -p tools -- bots --url ws://127.0.0.1:8080/ws --room 방코드 [--clients 2] [--secs 600]` |
+| 떠 있는 서버에 테스트 클라이언트 넣기 | `cargo run -q -p tools -- clients --url ws://127.0.0.1:8080/ws --room 방코드 [--clients 2] [--secs 600]` (무작위로 움직이는 화면 없는 클라이언트. 게임 규칙대로 행동하는 봇은 M2) |
 | 결정론 확인 | `cargo run -q -p tools -- determinism` 과 `node scripts/wasm-determinism.mjs 20261127 3000` 의 출력이 같아야 함 |
 | 브라우저 경로 연기 시험 | 서버를 띄운 뒤 `node scripts/wasm-smoke.mjs http://127.0.0.1:8080` (`check.sh`가 빈 포트로 자동 실행) |
 
 **지연 주입:** 브라우저 주소에 `?lag=150&jitter=30`을 붙이면 그 연결만 왕복 150ms ± 30ms가 됩니다(서버가 보내고 받는 쪽을 각각 절반씩 늦춤). `?room=ABC&name=가&join=1`을 함께 주면 입장 화면을 건너뜁니다. 주소에 지정하지 않은 연결 전체의 기본값은 서버 옵션 `--lag-ms`, `--jitter-ms`입니다.
 
-**수치 바꾸기:** `config/balance.toml`을 고치면 다음에 새로 만들어지는 방부터 적용됩니다(서버 재시작 불필요). 값이 허용 범위를 벗어나면 방을 만들지 않고 서버 로그에 어느 값이 왜 틀렸는지 적습니다. 단, `[net]`의 연결 제한값(`max_message_bytes`, `max_messages_per_second`, `message_burst`, `send_queue_max`, `write_timeout`, `join_timeout`)은 방에 들어가기 전부터 쓰여서 서버를 띄울 때 한 번만 읽으므로, 바꾸려면 서버를 다시 띄워야 합니다.
+**수치 바꾸기:** `config/balance.toml`을 고치면 다음에 새로 만들어지는 방부터 적용됩니다(서버 재시작 불필요). 값이 허용 범위를 벗어나면 방을 만들지 않고 서버 로그에 어느 값이 왜 틀렸는지 적습니다. 단, `[net]`의 연결 제한값(`max_message_bytes`, `max_messages_per_second`, `message_burst`, `send_queue_max`, `write_timeout`, `join_timeout`, `room_idle_close`)은 방에 들어가기 전부터 쓰여서 서버를 띄울 때 한 번만 읽으므로, 바꾸려면 서버를 다시 띄워야 합니다.
