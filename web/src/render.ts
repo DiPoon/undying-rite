@@ -112,6 +112,7 @@ export class Renderer {
         this.labels.set(c.id, label);
       }
       if (label.textContent !== c.name) label.textContent = c.name;
+      label.hidden = !c.label_visible;
       label.style.transform = `translate(${c.label_x}px, ${c.label_y}px) translate(-50%, -100%)`;
     }
     this.charLayer.sortableChildren = true;

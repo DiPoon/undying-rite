@@ -21,6 +21,7 @@ export interface RenderCharacter {
   radius: number;
   label_x: number;
   label_y: number;
+  label_visible: boolean;
 }
 
 export interface DebugInfo {

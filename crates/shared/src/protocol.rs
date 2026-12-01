@@ -5,7 +5,7 @@ use crate::sim::{Character, CharacterInput, InputError, OtherCharacter, PlayerId
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub const ROOM_CODE_MAX_CHARS: usize = 12;
 pub const NAME_MAX_CHARS: usize = 16;
@@ -51,6 +51,9 @@ pub enum ServerMsg {
     },
     State {
         tick: u64,
+        /// 서버가 밀려서 건너뛴 틱의 누적 수. `tick + skipped`가 실제 시간을 따라가는 서버 시간축입니다.
+        /// 건너뛰는 동안 `tick`은 늘지 않으므로, 클라이언트가 `tick`만으로 서버 속도를 재면 계단이 생깁니다.
+        skipped: u64,
         /// 서버가 마지막으로 처리한 이 플레이어의 입력 일련번호. 아직 없으면 0
         ack: u32,
         me: Option<Character>,
@@ -58,7 +61,7 @@ pub enum ServerMsg {
     },
     Pong {
         client_time: f64,
-        /// 응답을 보낸 순간의 서버 틱 (소수 부분 포함)
+        /// 응답을 보낸 순간의 서버 시간축 틱 (`tick + skipped`, 소수 부분 포함)
         server_tick: f64,
     },
 }
@@ -206,6 +209,7 @@ mod tests {
         };
         let msg = ServerMsg::State {
             tick: 99,
+            skipped: 0,
             ack: 5,
             me: Some(me.clone()),
             others: vec![],

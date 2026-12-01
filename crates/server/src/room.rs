@@ -230,7 +230,7 @@ impl Room {
                 });
                 let msg = ServerMsg::Pong {
                     client_time,
-                    server_tick: self.state.tick as f64 + since.min(1.0),
+                    server_tick: (self.state.tick + self.skipped_ticks) as f64 + since.min(1.0),
                 };
                 self.send_or_drop(player, &msg);
             }
@@ -378,6 +378,7 @@ impl Room {
             let view = view_for(&self.state, id);
             let msg = ServerMsg::State {
                 tick: view.tick,
+                skipped: self.skipped_ticks,
                 ack: p.queue.ack(),
                 me: view.me,
                 others: view.others,

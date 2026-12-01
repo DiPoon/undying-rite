@@ -190,12 +190,13 @@ impl Client {
             }
             ServerMsg::State {
                 tick,
+                skipped,
                 ack,
                 me,
                 others,
             } => {
                 if let Some(s) = self.session.as_mut() {
-                    s.on_state(tick, ack, me.as_ref(), others, now_ms);
+                    s.on_state(tick, skipped, ack, me.as_ref(), others, now_ms);
                 }
                 Ok(())
             }
@@ -403,6 +404,7 @@ impl Session {
     fn on_state(
         &mut self,
         tick: u64,
+        skipped: u64,
         ack: u32,
         me: Option<&shared::Character>,
         others: Vec<shared::OtherCharacter>,
@@ -437,9 +439,12 @@ impl Session {
         {
             self.recent_errors.pop_front();
         }
-        self.remote.push(tick, others);
-        self.playback.on_state(tick, now_ms);
-        self.rate.push(now_ms, tick);
+        // 서버 속도 추정, 보간 재생, 스냅숏은 서버 시간축(틱 + 건너뛴 틱)으로 다룹니다. 서버가 틱을 건너뛰어도
+        // 계단이 생기지 않아, 서버가 이미 따라잡은 밀림을 클라이언트가 입력을 덜 만들어 한 번 더 보정하지 않습니다.
+        let timeline = tick.saturating_add(skipped);
+        self.remote.push(timeline, others);
+        self.playback.on_state(timeline, now_ms);
+        self.rate.push(now_ms, timeline);
     }
 
     fn update(
@@ -561,9 +566,18 @@ impl Session {
         let name_of = |id: PlayerId, roster: &BTreeMap<PlayerId, String>| {
             roster.get(&id).cloned().unwrap_or_default()
         };
+        // 이름표 위치와, 그 위치가 세계를 보여 주는 사각형 안에 있는지. 몸은 그 사각형으로 잘리지만 이름표는
+        // 화면 전체를 덮는 글자 층이라, 밖에 있는 것을 숨기지 않으면 가린 영역의 상대 위치가 드러납니다.
         let label = |p: Vec2| match camera {
-            Some(c) => c.world_to_screen(Vec2::new(p.x, p.y - radius)),
-            None => (0.0, 0.0),
+            Some(c) => {
+                let (x, y) = c.world_to_screen(Vec2::new(p.x, p.y - radius));
+                let inside = x >= c.view_x
+                    && x <= c.view_x + c.view_w
+                    && y >= c.view_y
+                    && y <= c.view_y + c.view_h;
+                (x, y, inside)
+            }
+            None => (0.0, 0.0, false),
         };
         let starved_before = self.remote.starved_frames;
         let others = match self.playback.tick() {
@@ -580,7 +594,7 @@ impl Session {
         self.recent_starved +=
             (starved - self.recent_starved) * (1.0 - libm::exp(-dt / RECENT_STARVED_MS));
         for o in others {
-            let (lx, ly) = label(o.pos);
+            let (lx, ly, lv) = label(o.pos);
             rs.characters.push(RenderCharacter {
                 id: o.id,
                 name: name_of(o.id, &self.roster),
@@ -591,10 +605,11 @@ impl Session {
                 radius,
                 label_x: lx,
                 label_y: ly,
+                label_visible: lv,
             });
         }
         if let Some((pos, facing)) = me {
-            let (lx, ly) = label(pos);
+            let (lx, ly, lv) = label(pos);
             rs.characters.push(RenderCharacter {
                 id: self.player_id,
                 name: name_of(self.player_id, &self.roster),
@@ -605,6 +620,7 @@ impl Session {
                 radius,
                 label_x: lx,
                 label_y: ly,
+                label_visible: lv,
             });
         }
         rs.room = Some(self.room.clone());
@@ -677,6 +693,43 @@ mod tests {
                 .any(|m| m.contains(r#""type":"ping","client_time":10.0"#)),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn skipped_server_ticks_do_not_bend_the_rate_estimate() {
+        let welcome = protocol::encode(&ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            player_id: PlayerId(1),
+            room: "T".into(),
+            balance: include_str!("../../../config/balance.toml").into(),
+            map: include_str!("../../../maps/test.txt").into(),
+            lag_ms: 0,
+            jitter_ms: 0,
+        })
+        .unwrap();
+        let mut c = Client::new();
+        c.on_message(&welcome, 0.0).unwrap();
+        let tick_ms = 1000.0 / 30.0;
+        // 서버가 150틱째에 5틱을 건너뜀: 틱은 1만 늘고, 도착 시각은 6틱만큼 늦고, skipped가 5 늘어남
+        let mut skipped = 0;
+        for tick in 0..300u64 {
+            if tick == 150 {
+                skipped = 5;
+            }
+            let state = protocol::encode(&ServerMsg::State {
+                tick,
+                skipped,
+                ack: 0,
+                me: None,
+                others: vec![],
+            })
+            .unwrap();
+            let now = (tick + skipped) as f64 * tick_ms;
+            c.on_message(&state, now).unwrap();
+        }
+        c.update(300.0 * tick_ms);
+        let rate = c.render_state().debug.server_tick_rate;
+        assert!((rate - 30.0).abs() < 0.01, "서버 틱 속도 추정 {rate}");
     }
 
     #[test]

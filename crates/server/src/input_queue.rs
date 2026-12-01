@@ -6,6 +6,9 @@
 //!   같은 키를 누르고 있는 동안에는 서버가 쓴 입력과 클라이언트가 예측에 쓴 입력이 같아서 예측이 어긋나지 않습니다.
 //!   이렇게 대신 쓰는 것이 `input_max_substitute`번 이어지면 클라이언트가 멈춘 것으로 보고, 멈춤 입력으로 바꾼 뒤
 //!   버퍼를 다시 채울 때까지 기다립니다 (탭이 숨겨진 동안 캐릭터가 계속 달려가지 않게).
+//! - 버퍼를 다시 채울 때는 늘려 둔 칸까지 채운 뒤 재가동하고, 그보다 많이 와 있는 입력은 앞에서 버립니다.
+//!   다시 채우는 동안의 칸에는 이미 멈춤 입력을 적용했으므로, 밀린 입력을 몰아서 재생하면 실제 시간보다 빨리
+//!   움직이게 됩니다(클라이언트가 일부러 멈췄다 몰아 보내 순간 속도를 두 배로 만들 수 있음).
 //! - 대신 쓰기가 생기면 버퍼를 한 칸 늘립니다. 칸을 쓰지 않는 틱을 끼워 넣어야 하는데, 그 틱에 적용한 입력이 상태를
 //!   바꾸면 예측이 어긋나므로, 상태가 그대로인 순간(멈춰 서 있을 때 등)을 기다렸다가 넣습니다.
 //!   `input_buffer_shrink_after`초 동안 대신 쓰기가 없으면 한 칸씩 되돌립니다.
@@ -64,6 +67,8 @@ pub struct QueueStats {
     pub catchup_ticks: u64,
     /// 대기열이 넘쳐서 버린 입력 수
     pub dropped: u64,
+    /// 버퍼를 다시 채울 때 목표보다 많이 와 있어서 버린 입력 수
+    pub rebuffer_dropped: u64,
     /// 일련번호가 앞서 받은 것보다 크지 않아서 버린 입력 수
     pub stale: u64,
     pub max_len: usize,
@@ -79,12 +84,11 @@ pub struct InputQueue {
     last_input: CharacterInput,
     credit: i64,
     primed: bool,
-    /// 한 번이라도 버퍼를 채운 적이 있는지. 처음 채우는 동안은 밀린 것이 아니라 버퍼를 만드는 중입니다.
-    ever_primed: bool,
     substitutes: u32,
     extra: usize,
     grow_pending: bool,
     /// 서버가 건너뛴 틱 수. 그동안 실제 시간은 흘렀고 입력도 도착했으므로, 이만큼은 여유분 없이 더 따라잡을 수 있습니다.
+    /// 서버가 밀린 경우에만 주고, 클라이언트가 시점을 고를 수 있는 다시 채우기에는 주지 않습니다.
     skipped_allowance: u64,
     ticks: u64,
     quiet_since: u64,
@@ -116,14 +120,6 @@ impl InputQueue {
             .skipped_allowance
             .saturating_add(n)
             .min(p.queue_max as u64);
-    }
-
-    /// 버퍼를 다시 채우느라 칸을 쓰지 않은 틱. 그동안 도착한 입력은 나중에 목표보다 길게 쌓이므로,
-    /// 건너뛴 틱처럼 그만큼 따라잡을 수 있게 합니다. 처음 채우는 동안은 버퍼를 만드는 중이라 해당하지 않습니다.
-    fn allow_catchup_for_unused_tick(&mut self, p: &QueueParams) {
-        if self.ever_primed {
-            self.skip_ticks(1, p);
-        }
     }
 
     /// 마지막으로 쓴 칸의 일련번호
@@ -158,12 +154,16 @@ impl InputQueue {
         self.stats.extra_buffer = self.extra;
 
         if !self.primed {
-            if self.queue.len() >= p.buffer_target.max(1) {
+            // 늘려 둔 칸까지 채운 뒤 재가동합니다. 늘린 이유(흔들림)는 다시 채운 뒤에도 그대로라고 봅니다.
+            let full = (p.buffer_target + self.extra).max(1);
+            if self.queue.len() >= full {
                 self.primed = true;
-                self.ever_primed = true;
                 self.substitutes = 0;
+                while self.queue.len() > full {
+                    self.queue.pop_front();
+                    self.stats.rebuffer_dropped += 1;
+                }
             } else {
-                self.allow_catchup_for_unused_tick(p);
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
                 return vec![self.last_input];
@@ -223,7 +223,6 @@ impl InputQueue {
             } else {
                 self.stats.rebuffers += 1;
                 self.primed = false;
-                self.allow_catchup_for_unused_tick(p);
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
                 out.push(self.last_input);
@@ -453,51 +452,91 @@ mod tests {
         assert_eq!(q.stats.starved_ticks, 0);
     }
 
-    #[test]
-    fn backlog_after_a_rebuffer_is_caught_up_quickly() {
-        // 리뷰의 예: 클라이언트→서버 방향이 15틱 멈췄다가 밀린 입력이 한꺼번에 도착
-        let p = params();
-        let mut q = InputQueue::default();
+    /// 입력을 멈췄다가 한꺼번에 보내는 클라이언트. 다시 채우는 동안 서버는 멈춤 입력을 적용합니다.
+    fn stall_then_burst(q: &mut InputQueue, p: &QueueParams, stall: usize, burst: usize) -> u32 {
         let mut seq = 0;
         let mut push = |q: &mut InputQueue, k: usize| {
             for _ in 0..k {
                 seq += 1;
-                q.push(seq, input(1), &p);
+                q.push(seq, input(1), p);
             }
         };
-        push(&mut q, 2);
+        push(q, 2);
         for _ in 0..50 {
-            take(&mut q, &p);
-            push(&mut q, 1);
+            take(q, p);
+            push(q, 1);
         }
-        for _ in 0..15 {
-            take(&mut q, &p);
+        for _ in 0..stall {
+            take(q, p);
         }
+        push(q, burst);
+        seq
+    }
+
+    #[test]
+    fn rebuffer_drops_inputs_beyond_the_target() {
+        // 클라이언트→서버 방향이 15틱 멈췄다가 밀린 입력이 한꺼번에 도착
+        let p = params();
+        let mut q = InputQueue::default();
+        stall_then_burst(&mut q, &p, 15, 15);
         assert!(q.stats.rebuffers >= 1, "{:?}", q.stats);
-        push(&mut q, 15);
-        for _ in 0..20 {
-            take(&mut q, &p);
-            push(&mut q, 1);
-        }
+        take(&mut q, &p);
         assert!(
-            q.len() <= p.buffer_target + 1,
+            q.len() <= p.buffer_target,
             "대기열 {} {:?}",
             q.len(),
             q.stats
         );
+        assert!(q.stats.rebuffer_dropped > 0, "{:?}", q.stats);
     }
 
     #[test]
-    fn first_priming_does_not_grant_catchup() {
+    fn stalling_on_purpose_does_not_buy_a_speed_burst() {
+        // 34틱 멈췄다가 이동 입력 30개를 한꺼번에 보내도, 그 뒤 30틱 동안 실제 시간보다 빨리 움직이지 못함
         let p = params();
         let mut q = InputQueue::default();
-        for _ in 0..10 {
+        let mut seq = stall_then_burst(&mut q, &p, 34, 30);
+        let mut applied = 0;
+        for _ in 0..30 {
+            applied += take(&mut q, &p).len();
+            seq += 1;
+            q.push(seq, input(1), &p);
+        }
+        // 여유분 상한(input_burst = 2)만큼 한 번 더 쓸 수 있는 것 말고는 틱당 하나
+        assert!(applied <= 31, "30틱 동안 입력 {applied}개 적용");
+    }
+
+    #[test]
+    fn rebuffer_refills_up_to_the_grown_target() {
+        let p = params();
+        let mut q = InputQueue::default();
+        q.push(1, input(0), &p);
+        q.push(2, input(0), &p);
+        take(&mut q, &p);
+        take(&mut q, &p);
+        take(&mut q, &p); // 대신 쓰기
+        q.push(4, input(0), &p);
+        q.push(5, input(0), &p);
+        q.take_for_tick(&p, |_| true); // 한 칸 늘림
+        assert_eq!(q.stats.extra_buffer, 1);
+        while !q.is_empty() {
             take(&mut q, &p);
         }
+        for _ in 0..=p.max_substitute {
+            take(&mut q, &p);
+        }
+        assert_eq!(q.stats.rebuffers, 1);
+        // 늘린 목표(2 + 1 = 3칸)가 찰 때까지 재가동하지 않음
+        let next = q.ack() + 1;
+        q.push(next, input(1), &p);
+        q.push(next + 1, input(1), &p);
         assert_eq!(
-            q.skipped_allowance, 0,
-            "처음 버퍼를 만드는 동안은 밀린 것이 아님"
+            take(&mut q, &p),
+            vec![input(0)],
+            "2칸으로는 재가동하지 않음"
         );
+        q.push(next + 2, input(1), &p);
+        assert_eq!(take(&mut q, &p), vec![input(1)]);
     }
 
     #[test]

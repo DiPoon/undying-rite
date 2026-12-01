@@ -199,11 +199,12 @@ impl BalanceConfig {
         c.f("net.input_burst", n.input_burst, 2.0, 30.0);
         c.u("net.input_queue_max", n.input_queue_max, 1, 1000);
         // 버퍼를 늘린 목표보다 대기열이 길어질 수 있어야 그 목표를 넘은 입력을 따라잡을 수 있습니다.
-        if n.input_queue_max <= n.input_buffer_target + n.input_buffer_grow_max {
+        // 범위를 벗어난 큰 값이어도 넘치지 않게 u64로 더합니다.
+        let grown = u64::from(n.input_buffer_target) + u64::from(n.input_buffer_grow_max);
+        if u64::from(n.input_queue_max) <= grown {
             c.0.push(format!(
-                "net.input_queue_max = {}는 net.input_buffer_target + net.input_buffer_grow_max = {}보다 커야 합니다",
-                n.input_queue_max,
-                n.input_buffer_target + n.input_buffer_grow_max
+                "net.input_queue_max = {}는 net.input_buffer_target + net.input_buffer_grow_max = {grown}보다 커야 합니다",
+                n.input_queue_max
             ));
         }
         c.u("net.max_catchup_ticks", n.max_catchup_ticks, 1, 60);
@@ -391,6 +392,23 @@ mod tests {
             }
             other => panic!("교차 검사 오류가 나야 합니다: {other:?}"),
         }
+    }
+
+    #[test]
+    fn huge_values_are_errors_not_panics() {
+        let text = REAL
+            .replace(
+                "input_buffer_target = 3",
+                "input_buffer_target = 4294967295",
+            )
+            .replace(
+                "input_buffer_grow_max = 4",
+                "input_buffer_grow_max = 4294967295",
+            );
+        assert!(matches!(
+            BalanceConfig::from_toml_str(&text),
+            Err(ConfigError::OutOfRange(_))
+        ));
     }
 
     #[test]

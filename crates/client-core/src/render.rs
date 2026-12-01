@@ -72,6 +72,8 @@ pub struct RenderCharacter {
     /// 이름표를 놓을 화면 픽셀 위치 (캐릭터 위쪽)
     pub label_x: f64,
     pub label_y: f64,
+    /// 이름표가 세계를 보여 주는 사각형 안에 있어 보여도 되는지
+    pub label_visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
