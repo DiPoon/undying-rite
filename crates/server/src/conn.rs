@@ -195,8 +195,10 @@ async fn join_room(
                     None => {
                         let id = app.next_id();
                         let idle_close = Duration::from_secs_f64(app.net().room_idle_close);
+                        let seed = unpredictable_seed();
+                        crate::log!("[방 {code}] 라운드 시드 {seed:016x} (재현용)");
                         let h =
-                            spawn_room(code.to_string(), id, setup, id, app.rooms(), idle_close);
+                            spawn_room(code.to_string(), id, setup, seed, app.rooms(), idle_close);
                         rooms.insert(code.to_string(), h.clone());
                         h
                     }
@@ -223,6 +225,15 @@ async fn join_room(
         }
     }
     Err(RejectReason::ServerError)
+}
+
+/// 라운드 시드. 클라이언트가 맞힐 수 없어야 하므로(architecture.md 6절) 방 번호 같은 순번이 아니라
+/// 표준 라이브러리의 `RandomState`가 실행마다 OS 난수로 정하는 키에서 얻습니다.
+fn unpredictable_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(0x5eed);
+    h.finish()
 }
 
 async fn reject(

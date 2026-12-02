@@ -147,12 +147,16 @@ fn run() -> Result<bool, String> {
                 && outcomes.len() == clients
                 && outcomes.iter().all(|o| o.disconnected.is_none()))
         }
-        "--help" | "-h" | "help" => Err(String::new()),
         other => Err(format!("모르는 명령 {other}")),
     }
 }
 
 fn main() -> ExitCode {
+    let first = std::env::args().nth(1);
+    if matches!(first.as_deref(), Some("--help" | "-h" | "help")) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

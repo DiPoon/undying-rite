@@ -132,6 +132,8 @@ impl std::error::Error for ConfigError {}
 
 /// 메시지 수 제한이 정상 송신량보다 이만큼은 커야 합니다 (흔들림으로 한 초에 몰리는 것을 받아 줄 여유).
 const MESSAGE_RATE_MARGIN: f64 = 1.5;
+/// 미확인 입력 보관 한도가 최대 지연에서 필요한 수보다 이만큼은 커야 합니다.
+const PENDING_MARGIN: f64 = 1.5;
 
 struct RangeCheck(Vec<String>);
 
@@ -242,6 +244,21 @@ impl BalanceConfig {
             1,
             10_000,
         );
+        // 확인을 기다리는 입력은 대략 (왕복 지연 × 틱레이트 + 서버의 입력 버퍼)개입니다. 보관 한도가 이보다 작으면
+        // 가장 오래된 미확인 입력이 버려져, 큰 지연 시험에서 움직이는 동안 보정이 계속 생깁니다.
+        let max_rtt_s = f64::from(
+            crate::protocol::MAX_INJECTED_RTT_MS + crate::protocol::MAX_INJECTED_JITTER_MS,
+        ) / 1000.0;
+        let pending = max_rtt_s * f64::from(self.sim.tick_rate)
+            + f64::from(n.input_buffer_target)
+            + f64::from(n.input_buffer_grow_max);
+        let pending_required = libm::ceil(pending * PENDING_MARGIN);
+        if f64::from(cl.max_pending_inputs) < pending_required {
+            c.0.push(format!(
+                "client.max_pending_inputs = {}가 최대 주입 지연에서 확인을 기다리는 입력 수({pending:.0})에 여유를 둔 {pending_required}보다 작습니다",
+                cl.max_pending_inputs
+            ));
+        }
         c.f("client.ping_interval", cl.ping_interval, 0.05, 60.0);
         c.f("client.max_frame_gap", cl.max_frame_gap, 0.1, 10.0);
         c.f(

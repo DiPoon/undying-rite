@@ -10,24 +10,33 @@ struct Snapshot {
     others: Vec<OtherCharacter>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Interpolator {
     snaps: VecDeque<Snapshot>,
+    /// 보관할 상태의 최대 개수. 재생 시각은 가장 새 상태보다 보간 지연과 도착 흔들림만큼 뒤에 있으므로,
+    /// 그만큼은 남겨 두어야 재생 시각을 감싸는 두 상태가 있습니다.
+    capacity: usize,
     /// 재생 시각이 가장 새 상태보다 앞서서 멈춰 그린 프레임 수 (끊김의 지표)
     pub starved_frames: u64,
     pub frames: u64,
 }
 
-/// 보관할 상태의 최대 개수 (30Hz에서 약 4초)
-const MAX_SNAPSHOTS: usize = 120;
-
 impl Interpolator {
+    pub fn new(capacity: usize) -> Self {
+        Interpolator {
+            snaps: VecDeque::new(),
+            capacity: capacity.max(2),
+            starved_frames: 0,
+            frames: 0,
+        }
+    }
+
     pub fn push(&mut self, tick: u64, others: Vec<OtherCharacter>) {
         if self.snaps.back().is_some_and(|s| s.tick >= tick) {
             return;
         }
         self.snaps.push_back(Snapshot { tick, others });
-        while self.snaps.len() > MAX_SNAPSHOTS {
+        while self.snaps.len() > self.capacity {
             self.snaps.pop_front();
         }
     }
@@ -92,7 +101,7 @@ mod tests {
 
     #[test]
     fn interpolates_between_bracketing_snapshots() {
-        let mut i = Interpolator::default();
+        let mut i = Interpolator::new(120);
         i.push(10, vec![other(1.0)]);
         i.push(11, vec![other(2.0)]);
         i.push(12, vec![other(4.0)]);
@@ -106,7 +115,7 @@ mod tests {
 
     #[test]
     fn old_or_duplicate_ticks_are_ignored() {
-        let mut i = Interpolator::default();
+        let mut i = Interpolator::new(120);
         i.push(5, vec![other(1.0)]);
         i.push(5, vec![other(9.0)]);
         i.push(4, vec![other(9.0)]);

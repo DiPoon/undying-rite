@@ -7,6 +7,11 @@ use std::fmt;
 
 pub const PROTOCOL_VERSION: u32 = 3;
 
+/// 연결별 지연 주입(시험용)의 상한. 서버는 주소의 값을 여기서 자르고, 설정 검증은 클라이언트의 미확인 입력
+/// 보관 한도가 이 지연을 덮는지 확인합니다.
+pub const MAX_INJECTED_RTT_MS: u32 = 2000;
+pub const MAX_INJECTED_JITTER_MS: u32 = 1000;
+
 pub const ROOM_CODE_MAX_CHARS: usize = 12;
 pub const NAME_MAX_CHARS: usize = 16;
 
@@ -167,13 +172,32 @@ pub fn normalize_room_code(raw: &str) -> Option<String> {
     ok.then(|| code.to_ascii_uppercase())
 }
 
-/// 이름은 앞뒤 공백을 뺀 1~16자이고 제어 문자를 넣을 수 없습니다.
+/// 이름은 앞뒤 공백을 뺀 1~16자이고, 제어 문자와 보이지 않는 서식 문자를 넣을 수 없으며, 보이는 글자가 하나 이상
+/// 있어야 합니다. 서식 문자를 허용하면 폭 없는 공백만으로 빈 이름을 만들거나, 방향 덮어쓰기로 다른 사람 이름처럼
+/// 보이게 꾸밀 수 있습니다.
 pub fn normalize_name(raw: &str) -> Option<String> {
     let name = raw.trim();
-    let ok = !name.is_empty()
-        && name.chars().count() <= NAME_MAX_CHARS
-        && !name.chars().any(char::is_control);
+    let ok = name.chars().count() <= NAME_MAX_CHARS
+        && !name
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+        && name.chars().any(|c| !c.is_whitespace());
     ok.then(|| name.to_string())
+}
+
+/// 유니코드 서식 문자(Cf) 중 이름에 쓰일 수 있는 것들. 표준 라이브러리에 범주 판정이 없어 범위를 직접 둡니다.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
 }
 
 #[cfg(test)]
@@ -259,5 +283,13 @@ mod tests {
         assert_eq!(normalize_name("  민수 ").as_deref(), Some("민수"));
         assert_eq!(normalize_name("a\u{0007}b"), None);
         assert_eq!(normalize_name(&"가".repeat(17)), None);
+        assert_eq!(
+            normalize_name("\u{200B}\u{200B}"),
+            None,
+            "폭 없는 공백만으로 된 이름"
+        );
+        assert_eq!(normalize_name("a\u{202E}b"), None, "방향 덮어쓰기");
+        assert_eq!(normalize_name("\u{FEFF}민수"), None);
+        assert_eq!(normalize_name(""), None);
     }
 }

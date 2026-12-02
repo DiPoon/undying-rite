@@ -373,6 +373,11 @@ fn print_clients(outcomes: &[Outcome]) {
             o.disconnected.as_deref().unwrap_or("없음"),
         );
     }
+    for o in outcomes {
+        if let Some(d) = &o.report.prediction.first_over_1cm {
+            println!("  {} 첫 1cm 초과: {d}", o.name);
+        }
+    }
     let labels = ["0", "≤0.1mm", "≤1mm", "≤1cm", "≤10cm", "≤1m", ">1m"];
     let parts: Vec<String> = labels
         .iter()
@@ -393,10 +398,12 @@ fn print_server(r: &RoomReport) {
     for p in &r.players {
         let q = &p.queue;
         println!(
-            "  입력 대기열 {}: 대신 쓴 틱 {}, 늦어서 버림 {}, 버퍼 늘림 {}/줄임 {} (끝 +{}칸), 다시 채움 {}, 따라잡기 {}틱, 넘쳐서 버림 {}, 최대 길이 {}",
+            "  입력 대기열 {}: 대신 쓴 틱 {}, 늦어서 버림 {}, 순서가 맞지 않아 버림 {}, 다시 채울 때 버림 {}, 버퍼 늘림 {}/줄임 {} (끝 +{}칸), 다시 채움 {}, 따라잡기 {}틱, 넘쳐서 버림 {}, 최대 길이 {}",
             p.name,
             q.starved_ticks,
             q.late,
+            q.stale,
+            q.rebuffer_dropped,
             q.grows,
             q.shrinks,
             q.extra_buffer,

@@ -16,7 +16,8 @@ const USAGE: &str = "\
 message_burst, send_queue_max, write_timeout, join_timeout, room_idle_close)은 서버를 띄울 때만 읽으므로
 바꾸려면 다시 띄워야 합니다.";
 
-fn parse_args() -> Result<ServerOptions, String> {
+/// 도움말을 요청하면 `Ok(None)`.
+fn parse_args() -> Result<Option<ServerOptions>, String> {
     let mut opts = ServerOptions {
         bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
         static_dir: Some(PathBuf::from("web/dist")),
@@ -28,7 +29,7 @@ fn parse_args() -> Result<ServerOptions, String> {
     let (mut lag, mut jitter) = (0u32, 0u32);
     while let Some(flag) = args.next() {
         if flag == "--help" || flag == "-h" {
-            return Err(String::new());
+            return Ok(None);
         }
         let value = args
             .next()
@@ -61,17 +62,19 @@ fn parse_args() -> Result<ServerOptions, String> {
         );
         opts.static_dir = None;
     }
-    Ok(opts)
+    Ok(Some(opts))
 }
 
 #[tokio::main]
 async fn main() {
     let opts = match parse_args() {
-        Ok(o) => o,
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            println!("{USAGE}");
+            return;
+        }
         Err(e) => {
-            if !e.is_empty() {
-                eprintln!("{e}\n");
-            }
+            eprintln!("{e}\n");
             eprintln!("{USAGE}");
             std::process::exit(2);
         }

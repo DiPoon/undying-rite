@@ -19,6 +19,14 @@ use shared::{BalanceConfig, Map, SimParams};
 use std::collections::{BTreeMap, VecDeque};
 
 const RECENT_ERROR_WINDOW_MS: f64 = 5000.0;
+/// 보간용 상태 보관 개수에 더하는 여유 (초)
+const SNAPSHOT_MARGIN_S: f64 = 1.0;
+
+/// 재생 시각은 가장 새 상태보다 최대 (보간 지연 + 도착 기록 창)만큼 뒤에 있을 수 있으므로 그만큼 보관합니다.
+fn snapshot_capacity(cfg: &BalanceConfig) -> usize {
+    let seconds = cfg.client.interp_delay + cfg.client.interp_arrival_window + SNAPSHOT_MARGIN_S;
+    libm::ceil(seconds * f64::from(cfg.sim.tick_rate)) as usize
+}
 /// 그릴 상태를 JSON으로 만들지 못했을 때의 마지막 대체값. `RenderState`의 모든 필드를 갖춥니다.
 const FALLBACK_RENDER_JSON: &str = r#"{"status":"error","reject":null,"error":"render_json 실패","map_rev":0,"room":null,"camera":null,"characters":[],"debug":{"rtt_ms":null,"server_tick":null,"render_delay_ms":null,"pending_inputs":0,"seq":0,"ack":0,"last_error_cm":0.0,"recent_max_error_cm":0.0,"visual_offset_cm":0.0,"snaps":0,"interp_starved_pct":0.0,"recent_starved_pct":0.0,"arrival_spread_ms":0.0,"interp_margin_ms":null,"server_tick_rate":0.0,"injected_lag_ms":0,"injected_jitter_ms":0,"fps":0.0}}"#;
 /// 최근 보간 멈춤 비율을 내는 이동 평균의 시간 상수
@@ -256,6 +264,7 @@ impl Client {
             min_span_ms: cl.rate_min_span * 1000.0,
             max_deviation: cl.rate_max_deviation,
         });
+        let snapshots = snapshot_capacity(&cfg);
         self.session = Some(Session {
             player_id,
             room,
@@ -264,7 +273,7 @@ impl Client {
             params,
             map,
             predictor: Predictor::default(),
-            remote: Interpolator::default(),
+            remote: Interpolator::new(snapshots),
             playback,
             clock: ServerClock::default(),
             roster: BTreeMap::new(),

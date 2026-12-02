@@ -8,8 +8,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
-/// 주입할 수 있는 지연의 상한 (ms). 잘못된 값으로 연결이 사실상 멈추는 것을 막습니다.
-pub const MAX_LAG_MS: u32 = 5000;
+use shared::protocol::{MAX_INJECTED_JITTER_MS, MAX_INJECTED_RTT_MS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LagSpec {
@@ -20,8 +19,8 @@ pub struct LagSpec {
 impl LagSpec {
     pub fn new(rtt_ms: u32, jitter_ms: u32) -> Self {
         LagSpec {
-            rtt_ms: rtt_ms.min(MAX_LAG_MS),
-            jitter_ms: jitter_ms.min(MAX_LAG_MS),
+            rtt_ms: rtt_ms.min(MAX_INJECTED_RTT_MS),
+            jitter_ms: jitter_ms.min(MAX_INJECTED_JITTER_MS),
         }
     }
 

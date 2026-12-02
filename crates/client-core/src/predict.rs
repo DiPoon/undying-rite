@@ -27,6 +27,8 @@ pub struct PredictionStats {
     pub max_pending: usize,
     /// 보관 한도를 넘어 버린 미확인 입력 수
     pub dropped_pending: u64,
+    /// 처음으로 1cm를 넘은 순간의 상세 (원인 추적용)
+    pub first_over_1cm: Option<String>,
 }
 
 impl PredictionStats {
@@ -140,6 +142,27 @@ impl Predictor {
         let delta = reconciled.pos - current.pos;
         let error_m = delta.length();
         self.stats.record(error_m);
+        if error_m > ONE_CM && self.stats.first_over_1cm.is_none() {
+            let pending: Vec<String> = self
+                .pending
+                .iter()
+                .map(|(s, i)| format!("{s}:({},{})", i.move_x, i.move_y))
+                .collect();
+            self.stats.first_over_1cm = Some(format!(
+                "ack {ack}, 마지막 보낸 번호 {}, 오차 {:.4}m, 서버 pos ({:.4},{:.4}) vel ({:.4},{:.4}), 예측 pos ({:.4},{:.4}) vel ({:.4},{:.4}), 다시 적용한 입력 [{}]",
+                self.next_seq,
+                error_m,
+                server_me.pos.x,
+                server_me.pos.y,
+                server_me.vel.x,
+                server_me.vel.y,
+                current.pos.x,
+                current.pos.y,
+                current.vel.x,
+                current.vel.y,
+                pending.join(" ")
+            ));
+        }
         if error_m > 0.0 {
             if error_m >= snap_distance {
                 self.visual_offset = Vec2::ZERO;

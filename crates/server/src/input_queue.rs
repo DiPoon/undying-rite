@@ -84,11 +84,16 @@ pub struct InputQueue {
     last_input: CharacterInput,
     credit: i64,
     primed: bool,
+    /// 한 번이라도 버퍼를 채운 적이 있는지. 처음 채울 때는 서버가 그 입력들의 칸을 아직 하나도 쓰지 않았으므로
+    /// 목표를 넘게 와 있어도 버리면 안 됩니다(버리면 클라이언트가 예측에 쓴 입력이 빠져 한 걸음 어긋납니다).
+    ever_primed: bool,
     substitutes: u32,
     extra: usize,
     grow_pending: bool,
     /// 서버가 건너뛴 틱 수. 그동안 실제 시간은 흘렀고 입력도 도착했으므로, 이만큼은 여유분 없이 더 따라잡을 수 있습니다.
     /// 서버가 밀린 경우에만 주고, 클라이언트가 시점을 고를 수 있는 다시 채우기에는 주지 않습니다.
+    /// 건너뛴 직후 이어지는 따라잡기에만 쓰고, 둘째 입력을 쓰지 않은 틱이 한 번이라도 오면 버립니다.
+    /// 남겨 두면 클라이언트가 대기열을 목표 근처로 묶어 두었다가 원하는 시점에 몰아 보내 순간 속도를 두 배로 낼 수 있습니다.
     skipped_allowance: u64,
     ticks: u64,
     quiet_since: u64,
@@ -159,11 +164,14 @@ impl InputQueue {
             if self.queue.len() >= full {
                 self.primed = true;
                 self.substitutes = 0;
-                while self.queue.len() > full {
+                // 다시 채울 때만 버립니다. 그 입력들의 칸에는 다시 채우는 동안 이미 멈춤 입력을 적용했습니다.
+                while self.ever_primed && self.queue.len() > full {
                     self.queue.pop_front();
                     self.stats.rebuffer_dropped += 1;
                 }
+                self.ever_primed = true;
             } else {
+                self.skipped_allowance = 0;
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
                 return vec![self.last_input];
@@ -173,6 +181,7 @@ impl InputQueue {
         if self.grow_pending && self.extra < p.buffer_grow_max && is_noop(&self.last_input) {
             // 칸을 쓰지 않는 틱. 상태가 바뀌지 않으므로 클라이언트 예측과 어긋나지 않고 버퍼만 한 칸 늘어납니다.
             self.grow_pending = false;
+            self.skipped_allowance = 0;
             self.extra += 1;
             self.stats.grows += 1;
             self.stats.extra_buffer = self.extra;
@@ -180,9 +189,6 @@ impl InputQueue {
         }
 
         let target = p.buffer_target + self.extra;
-        if self.queue.len() <= target {
-            self.skipped_allowance = 0;
-        }
         let mut out = Vec::new();
         while out.len() < p.max_per_tick {
             let has_credit = self.credit >= CREDIT_UNIT;
@@ -205,6 +211,9 @@ impl InputQueue {
             self.last_input = input;
             self.substitutes = 0;
             out.push(input);
+        }
+        if out.len() < 2 {
+            self.skipped_allowance = 0;
         }
         if out.is_empty() {
             if !self.queue.is_empty() {
@@ -474,6 +483,23 @@ mod tests {
     }
 
     #[test]
+    fn first_priming_keeps_every_input() {
+        // 접속 직후 입력이 목표보다 많이 와 있어도 하나도 버리지 않고 차례로 씀
+        let p = params();
+        let mut q = InputQueue::default();
+        for seq in 1..=4 {
+            q.push(seq, input(1), &p);
+        }
+        let mut acks = Vec::new();
+        for _ in 0..4 {
+            take(&mut q, &p);
+            acks.push(q.ack());
+        }
+        assert_eq!(q.stats.rebuffer_dropped, 0);
+        assert_eq!(acks.first(), Some(&1), "첫 입력부터 씀: {acks:?}");
+    }
+
+    #[test]
     fn rebuffer_drops_inputs_beyond_the_target() {
         // 클라이언트→서버 방향이 15틱 멈췄다가 밀린 입력이 한꺼번에 도착
         let p = params();
@@ -537,6 +563,38 @@ mod tests {
         );
         q.push(next + 2, input(1), &p);
         assert_eq!(take(&mut q, &p), vec![input(1)]);
+    }
+
+    #[test]
+    fn skip_allowance_cannot_be_saved_for_later() {
+        // 서버가 20틱을 건너뛴 뒤, 클라이언트가 밀린 입력을 보내지 않고 대기열을 목표+1로 유지하다가 몰아 보냄
+        let p = params();
+        let mut q = InputQueue::default();
+        let mut seq = 0;
+        let mut push = |q: &mut InputQueue, k: usize| {
+            for _ in 0..k {
+                seq += 1;
+                q.push(seq, input(1), &p);
+            }
+        };
+        push(&mut q, 2);
+        for _ in 0..50 {
+            take(&mut q, &p);
+            push(&mut q, 1);
+        }
+        push(&mut q, 1); // 목표 + 1
+        q.skip_ticks(20, &p);
+        for _ in 0..100 {
+            take(&mut q, &p);
+            push(&mut q, 1);
+        }
+        push(&mut q, 30);
+        let mut applied = 0;
+        for _ in 0..30 {
+            applied += take(&mut q, &p).len();
+            push(&mut q, 1);
+        }
+        assert!(applied <= 31, "30틱 동안 입력 {applied}개 적용");
     }
 
     #[test]

@@ -42,7 +42,7 @@ function debugText(room: string | null, d: DebugInfo): string {
     `${D.room}: ${room ?? D.none}`,
     `${D.rtt}: ${fmt(d.rtt_ms, 0, D.ms)}`,
     `${D.renderDelay}: ${fmt(d.render_delay_ms, 0, D.ms)}`,
-    `${D.pending}: ${d.pending_inputs} (seq ${d.seq} / ack ${d.ack})`,
+    `${D.pending}: ${d.pending_inputs} (${D.sentSeq} ${d.seq} / ${D.ackSeq} ${d.ack})`,
     `${D.lastError}: ${fmt(d.last_error_cm, 2, D.cm)}`,
     `${D.recentMaxError}: ${fmt(d.recent_max_error_cm, 2, D.cm)}`,
     `${D.visualOffset}: ${fmt(d.visual_offset_cm, 2, D.cm)}`,

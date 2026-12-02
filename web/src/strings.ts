@@ -34,6 +34,8 @@ export const S = {
     rtt: '왕복 지연',
     renderDelay: '상대 그리기 지연',
     pending: '확인 대기 입력',
+    sentSeq: '보낸 번호',
+    ackSeq: '확인 번호',
     lastError: '최근 예측 오차',
     recentMaxError: '5초 최대 예측 오차',
     visualOffset: '남은 화면 보정',
