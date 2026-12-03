@@ -40,7 +40,13 @@ case "$FSTYPE" in
 esac
 
 step "Rust 툴체인 (rust-toolchain.toml)"
-rustup show active-toolchain || rustup toolchain install
+# 툴체인이 이미 있어도 타깃이나 구성요소가 빠졌을 수 있으므로 매번 확인합니다. 갖춰져 있으면 아무것도 하지 않습니다.
+rustup toolchain install --no-self-update
+toml_list() { sed -n "s/^$1 = \[\(.*\)\]\$/\1/p" rust-toolchain.toml | tr -d '"' | tr ',' ' '; }
+# shellcheck disable=SC2046 # 목록을 낱말로 나눠 넘기려는 것입니다.
+rustup target add $(toml_list targets)
+# shellcheck disable=SC2046
+rustup component add $(toml_list components)
 rustup show | sed -n '/installed targets/,$p'
 
 step "wasm-bindgen-cli"

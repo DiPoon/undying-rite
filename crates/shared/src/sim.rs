@@ -93,6 +93,9 @@ const PENETRATION_EPSILON: f64 = 1e-9;
 const RESOLVE_ITERATIONS: usize = 4;
 /// 한 틱의 이동을 나누는 최대 개수. 비정상적인 속도 값이 들어와도 계산량을 묶어 둡니다.
 const MAX_SUBSTEPS: f64 = 64.0;
+/// 부분 이동 한 번에 움직이는 최대 거리 (반지름에 대한 비율). 반지름보다 작아야 얇은 벽을 뚫고 지나가지 않습니다.
+/// 바꾸면 같은 입력의 이동 결과가 조금 달라지므로 결정론 시나리오의 해시도 바뀝니다.
+const SUBSTEP_RADIUS_FRACTION: f64 = 0.5;
 
 /// 캐릭터 한 명을 한 틱 진행합니다. 클라이언트 예측도 이 함수를 그대로 씁니다.
 pub fn step_character(ch: &mut Character, input: &CharacterInput, world: &World, p: &SimParams) {
@@ -117,8 +120,7 @@ fn move_with_collision(ch: &mut Character, world: &World, radius: f64) {
     if dist == 0.0 {
         return;
     }
-    // 한 번에 반지름의 절반보다 많이 움직이지 않게 나눠서 벽을 뚫고 지나가지 못하게 합니다.
-    let n = libm::ceil(dist / (radius * 0.5)).clamp(1.0, MAX_SUBSTEPS) as u32;
+    let n = libm::ceil(dist / (radius * SUBSTEP_RADIUS_FRACTION)).clamp(1.0, MAX_SUBSTEPS) as u32;
     let mut step = ch.vel * (1.0 / f64::from(n));
     for _ in 0..n {
         ch.pos += step;

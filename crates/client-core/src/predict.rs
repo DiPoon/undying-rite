@@ -124,6 +124,11 @@ impl Predictor {
         while self.pending.front().is_some_and(|&(seq, _)| seq <= ack) {
             self.pending.pop_front();
         }
+        // 서버는 입력이 끊긴 동안 다음 칸을 직전 입력으로 채우며 `ack`를 올립니다. 그 번호를 이어서 쓰면
+        // 서버가 늦은 입력으로 버리고 예측한 이동도 되돌려지므로, 이미 쓰인 칸 다음 번호부터 붙입니다.
+        if ack > self.next_seq {
+            self.next_seq = ack;
+        }
         let Some(server_me) = server_me else {
             self.current = None;
             self.previous = None;
@@ -266,6 +271,25 @@ mod tests {
         assert_eq!(pred.stats.max_error_m, 0.0, "{:?}", pred.stats);
         assert!(pred.stats.samples > 100);
         assert_eq!(pred.pending_len(), 5);
+    }
+
+    #[test]
+    fn numbering_continues_after_slots_the_server_already_filled() {
+        let (map, p) = setup();
+        let world = World { map: &map };
+        let mut pred = Predictor::default();
+        pred.on_server_state(0, Some(&start()), &world, &p, 1.0);
+        for _ in 0..3 {
+            pred.local_tick(right(), &world, &p, 120);
+        }
+        // 탭이 숨겨진 동안 서버가 입력 3개를 쓰고 4칸을 직전 입력으로 채움 (ack 7).
+        let mut server = start();
+        for _ in 0..7 {
+            step_character(&mut server, &right(), &world, &p);
+        }
+        pred.on_server_state(7, Some(&server), &world, &p, 1.0);
+        assert_eq!(pred.pending_len(), 0);
+        assert_eq!(pred.local_tick(right(), &world, &p, 120), Some(8));
     }
 
     #[test]

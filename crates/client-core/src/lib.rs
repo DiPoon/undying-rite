@@ -36,6 +36,8 @@ fn snapshot_capacity(cfg: &BalanceConfig) -> usize {
 const FALLBACK_RENDER_JSON: &str = r#"{"status":"error","reject":null,"error":"render_json 실패","map_rev":0,"room":null,"camera":null,"characters":[],"debug":{"rtt_ms":null,"server_tick":null,"render_delay_ms":null,"pending_inputs":0,"seq":0,"ack":0,"last_error_cm":0.0,"recent_max_error_cm":0.0,"visual_offset_cm":0.0,"snaps":0,"interp_starved_pct":0.0,"recent_starved_pct":0.0,"arrival_spread_ms":0.0,"interp_margin_ms":null,"server_tick_rate":0.0,"injected_lag_ms":0,"injected_jitter_ms":0,"fps":0.0}}"#;
 /// 최근 보간 멈춤 비율을 내는 이동 평균의 시간 상수
 const RECENT_STARVED_MS: f64 = 5000.0;
+/// 디버그 표시의 프레임 간격(FPS)을 내는 이동 평균의 계수
+const FPS_SMOOTHING: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinError {
@@ -316,7 +318,7 @@ impl Client {
         if dt > 0.0 {
             self.frame_ms = Some(match self.frame_ms {
                 None => dt,
-                Some(f) => f + (dt - f) * 0.05,
+                Some(f) => f + (dt - f) * FPS_SMOOTHING,
             });
         }
         let controls = self.controls;

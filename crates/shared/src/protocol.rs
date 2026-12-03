@@ -172,41 +172,48 @@ pub fn normalize_room_code(raw: &str) -> Option<String> {
     ok.then(|| code.to_ascii_uppercase())
 }
 
-/// 이름은 앞뒤 공백을 뺀 1~16자이고, 제어 문자, 보이지 않는 서식 문자, 아무것도 그리지 않는 글자를 넣을 수 없으며,
-/// 결합 부호나 변이 선택자가 아닌 보이는 글자가 하나 이상 있어야 합니다. 이런 문자를 허용하면 폭 없는 공백이나
-/// 한글 채움 문자만으로 빈 이름을 만들거나, 방향 덮어쓰기로 다른 사람 이름처럼 보이게 꾸밀 수 있습니다.
+/// 이름은 앞뒤 공백을 뺀 1~16자입니다. 제어 문자, 보통 공백(U+0020)이 아닌 공백(줄 구분자, 폭 없는 공백 등),
+/// 아무것도 그리지 않는 문자를 넣을 수 없고, 결합 부호나 변이 선택자가 아닌 보이는 글자가 하나 이상 있어야 합니다.
+/// 이런 문자를 허용하면 한글 채움 문자만으로 빈 이름을 만들거나, 방향 덮어쓰기로 다른 사람 이름처럼 보이게 꾸밀 수 있습니다.
 pub fn normalize_name(raw: &str) -> Option<String> {
     let name = raw.trim();
     let ok = name.chars().count() <= NAME_MAX_CHARS
         && !name
             .chars()
-            .any(|c| c.is_control() || is_invisible_format(c) || is_blank_letter(c))
-        && name.chars().any(|c| !c.is_whitespace() && !is_modifier(c));
+            .any(|c| c.is_control() || (c.is_whitespace() && c != ' ') || is_hidden(c))
+        && name.chars().any(|c| c != ' ' && !is_modifier(c));
     ok.then(|| name.to_string())
 }
 
-/// 유니코드 서식 문자(Cf) 중 이름에 쓰일 수 있는 것들. 표준 라이브러리에 범주 판정이 없어 범위를 직접 둡니다.
-fn is_invisible_format(c: char) -> bool {
+/// 그리지 않는 문자. 유니코드가 정한 기본 무시 문자(DerivedCoreProperties.txt의 Default_Ignorable_Code_Point,
+/// 15.1 기준)를 그대로 옮겨서, 빠진 문자를 하나씩 더하지 않아도 되게 했습니다. 그중 변이 선택자(U+FE00~FE0F,
+/// U+E0100~E01EF)는 이모지(❤️)에 쓰이므로 빼서 `is_modifier`로 다룹니다. 표준 라이브러리에 이 속성이 없어 범위를 직접 둡니다.
+fn is_hidden(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{180E}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E00FF}'
+            | '\u{E01F0}'..='\u{E0FFF}'
+    ) || is_blank_symbol(c)
 }
 
-/// 글자로 분류되지만 아무것도 그리지 않는 문자(한글 채움 문자, 점자 빈칸). 공백이 아니라서 trim으로도 지워지지 않습니다.
-fn is_blank_letter(c: char) -> bool {
-    matches!(
-        c,
-        '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
-    )
+/// 기본 무시 문자는 아니지만 빈칸으로 그려지는 문자(점자 빈칸, 주석용 서식 문자).
+fn is_blank_symbol(c: char) -> bool {
+    matches!(c, '\u{2800}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 /// 앞 글자의 모양만 바꾸는 문자(결합 부호, 변이 선택자). 이름에 쓸 수는 있지만 이것만으로는 보이는 글자가 아닙니다.
@@ -328,6 +335,12 @@ mod tests {
             None,
             "태그 문자로 숨긴 글"
         );
+        for hidden in ["\u{180B}", "\u{180F}", "\u{17B4}", "\u{034F}", "\u{1D173}"] {
+            assert_eq!(normalize_name(hidden), None, "{hidden:?}");
+        }
+        assert_eq!(normalize_name("a\u{2028}b"), None, "줄 구분자");
+        assert_eq!(normalize_name("a\u{00A0}b"), None, "보통 공백이 아닌 공백");
+        assert_eq!(normalize_name("민 수").as_deref(), Some("민 수"));
         assert_eq!(normalize_name("\u{FE0F}"), None, "변이 선택자만");
         assert_eq!(normalize_name("\u{0301}\u{0301}"), None, "결합 부호만");
         assert_eq!(normalize_name("e\u{0301}").as_deref(), Some("e\u{0301}"));
