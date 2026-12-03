@@ -46,7 +46,7 @@ export interface DebugInfo {
 }
 
 export interface RenderState {
-  status: 'connecting' | 'joined' | 'rejected' | 'error';
+  status: 'connecting' | 'joined' | 'rejected' | 'error' | 'disconnected';
   reject: { code: string } | null;
   error: string | null;
   map_rev: number;

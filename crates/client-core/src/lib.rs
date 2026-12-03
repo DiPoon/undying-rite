@@ -321,10 +321,20 @@ impl Client {
         }
         let controls = self.controls;
         let viewport = self.viewport;
-        if let Some(s) = self.session.as_mut() {
+        // 끊긴 뒤에도 예측을 돌리면 서버가 모르는 이동을 화면에 계속 그리게 됩니다.
+        let joined = self.is_joined();
+        if let Some(s) = self.session.as_mut().filter(|_| joined) {
             s.update(now_ms, dt, controls, viewport, &mut self.outbox);
         }
         std::mem::take(&mut self.outbox)
+    }
+
+    /// 서버와의 연결이 끊겼을 때 부릅니다. 그 뒤로는 예측을 멈추고 보낼 메시지도 만들지 않습니다.
+    /// 거절이나 오류로 이미 끝난 상태는 그 이유를 보여 줘야 하므로 그대로 둡니다.
+    pub fn on_disconnect(&mut self) {
+        if matches!(self.status, Status::Connecting | Status::Joined) {
+            self.status = Status::Disconnected;
+        }
     }
 
     pub fn render_state(&mut self) -> RenderState {
@@ -708,6 +718,60 @@ mod tests {
                 .any(|m| m.contains(r#""type":"ping","client_time":10.0"#)),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn prediction_stops_after_disconnect() {
+        let welcome = protocol::encode(&ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            player_id: PlayerId(1),
+            room: "T".into(),
+            balance: include_str!("../../../config/balance.toml").into(),
+            map: include_str!("../../../maps/test.txt").into(),
+            lag_ms: 0,
+            jitter_ms: 0,
+        })
+        .unwrap();
+        let state = protocol::encode(&ServerMsg::State {
+            tick: 0,
+            skipped: 0,
+            ack: 0,
+            me: Some(shared::sim::Character {
+                id: PlayerId(1),
+                pos: Vec2::new(1.5, 1.5),
+                vel: Vec2::new(0.0, 0.0),
+                facing: 0.0,
+            }),
+            others: vec![],
+        })
+        .unwrap();
+        let mut c = Client::new();
+        c.set_viewport(1280.0, 720.0);
+        c.on_message(&welcome, 0.0).unwrap();
+        c.on_message(&state, 0.0).unwrap();
+        c.set_keys(false, false, false, true);
+        let me = |c: &mut Client| {
+            let rs = c.render_state();
+            let me = rs.characters.iter().find(|ch| ch.is_self).unwrap();
+            (me.x, me.y)
+        };
+        let mut now = 0.0;
+        for _ in 0..30 {
+            now += 16.0;
+            c.update(now);
+        }
+        let before = me(&mut c);
+        assert!(
+            before.0 > 1.5,
+            "끊기기 전에는 예측으로 움직여야 함: {before:?}"
+        );
+        c.on_disconnect();
+        for _ in 0..30 {
+            now += 16.0;
+            assert!(c.update(now).is_empty(), "끊긴 뒤에 보낼 메시지를 만듦");
+        }
+        assert_eq!(me(&mut c), before, "끊긴 뒤에도 예측으로 움직임");
+        assert!(matches!(c.render_state().status, Status::Disconnected));
     }
 
     #[test]

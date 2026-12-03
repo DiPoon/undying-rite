@@ -24,18 +24,43 @@ const USAGE: &str = "\
 
 struct Args(HashMap<String, String>);
 
+/// 명령마다 받는 옵션 (앞의 `--` 없이)
+fn options_of(cmd: &str) -> Result<&'static [&'static str], String> {
+    match cmd {
+        "soak" => Ok(&["clients", "lag-ms", "jitter-ms", "secs", "config", "map"]),
+        "determinism" => Ok(&["seed", "ticks", "config", "map"]),
+        "clients" => Ok(&[
+            "url",
+            "room",
+            "clients",
+            "secs",
+            "lag-ms",
+            "jitter-ms",
+            "config",
+            "map",
+        ]),
+        other => Err(format!("모르는 명령 {other}")),
+    }
+}
+
 impl Args {
-    fn parse(rest: &[String]) -> Result<Args, String> {
+    /// 도움말을 요청하면 `Ok(None)`. 옵션 이름을 먼저 확인해서, 모르는 옵션이나 오타를 값이 없다는 오류로
+    /// 잘못 알리거나 조용히 무시하지 않습니다.
+    fn parse(rest: &[String], known: &[&str]) -> Result<Option<Args>, String> {
         let mut map = HashMap::new();
         let mut it = rest.iter();
         while let Some(k) = it.next() {
+            if k == "--help" || k == "-h" {
+                return Ok(None);
+            }
             let key = k
                 .strip_prefix("--")
-                .ok_or_else(|| format!("옵션은 --로 시작해야 합니다: {k}"))?;
+                .filter(|key| known.contains(key))
+                .ok_or_else(|| format!("모르는 옵션 {k}"))?;
             let v = it.next().ok_or_else(|| format!("{k}에 값이 없습니다"))?;
             map.insert(key.to_string(), v.clone());
         }
-        Ok(Args(map))
+        Ok(Some(Args(map)))
     }
 
     fn str(&self, k: &str, default: &str) -> String {
@@ -60,7 +85,10 @@ fn run() -> Result<bool, String> {
     let Some(cmd) = argv.first() else {
         return Err(String::new());
     };
-    let args = Args::parse(&argv[1..])?;
+    let Some(args) = Args::parse(&argv[1..], options_of(cmd)?)? else {
+        println!("{USAGE}");
+        return Ok(true);
+    };
     let config_path = PathBuf::from(args.str("config", "config/balance.toml"));
     let map_path = PathBuf::from(args.str("map", "maps/test.txt"));
     match cmd.as_str() {
@@ -167,5 +195,48 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(cmd: &str, args: &[&str]) -> Result<Option<Vec<String>>, String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        Args::parse(&args, options_of(cmd)?).map(|a| {
+            a.map(|a| {
+                let mut keys: Vec<String> = a.0.into_keys().collect();
+                keys.sort();
+                keys
+            })
+        })
+    }
+
+    #[test]
+    fn options_are_checked_before_their_values() {
+        assert_eq!(
+            parse("soak", &["--clients", "4", "--secs", "10"]),
+            Ok(Some(vec!["clients".into(), "secs".into()]))
+        );
+        assert_eq!(parse("soak", &["--help"]), Ok(None));
+        assert_eq!(parse("soak", &["--clients", "4", "-h"]), Ok(None));
+        assert_eq!(
+            parse("soak", &["--verbose"]),
+            Err("모르는 옵션 --verbose".into())
+        );
+        assert_eq!(
+            parse("soak", &["--clinets", "4"]),
+            Err("모르는 옵션 --clinets".into())
+        );
+        assert_eq!(
+            parse("soak", &["--url", "ws://x"]),
+            Err("모르는 옵션 --url".into())
+        );
+        assert_eq!(
+            parse("soak", &["--secs"]),
+            Err("--secs에 값이 없습니다".into())
+        );
+        assert_eq!(parse("bots", &[]), Err("모르는 명령 bots".into()));
     }
 }

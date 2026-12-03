@@ -3,7 +3,7 @@
 
 use crate::AppState;
 use crate::lag::{LagSpec, delay_line};
-use crate::room::{JoinReply, RoomHandle, RoomMsg, spawn_room};
+use crate::room::{JoinReply, RoomHandle, RoomMsg, Rooms, spawn_room};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use shared::config::NetSection;
@@ -12,7 +12,7 @@ use shared::sim::PlayerId;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 /// 방이 닫히는 중이라 새 방을 만들어 다시 들어가는 시도의 횟수
 const JOIN_ATTEMPTS: usize = 3;
@@ -66,10 +66,22 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
     let queue_max = net.send_queue_max as usize;
     let (out_tx, mut out_rx) = delay_line::<String>(lag, conn_id ^ 0x5eed_0001, queue_max);
     let write_timeout = Duration::from_secs_f64(net.write_timeout);
+    let keepalive_every = Duration::from_secs_f64(net.keepalive_interval);
     let mut writer = tokio::spawn(async move {
-        while let Some(m) = out_rx.recv().await {
+        // 받는 쪽 시간 제한(`idle_timeout`)으로 사라진 연결을 알아내려면 살아 있는 상대에게서는 무엇이든 와야 합니다.
+        // 브라우저는 탭이 뒤로 가면 프레임 루프가 멈춰 입력도 지연 측정 메시지도 보내지 않지만, Ping에는 Pong으로 답합니다.
+        let mut keepalive = interval_at(Instant::now() + keepalive_every, keepalive_every);
+        keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let msg = tokio::select! {
+                m = out_rx.recv() => match m {
+                    Some(m) => Message::Text(m.into()),
+                    None => break,
+                },
+                _ = keepalive.tick() => Message::Ping(Default::default()),
+            };
             // 상대가 읽지 않아 송신 버퍼가 차면 send가 돌아오지 않으므로 시간 제한을 둡니다.
-            match timeout(write_timeout, sink.send(Message::Text(m.into()))).await {
+            match timeout(write_timeout, sink.send(msg)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) | Err(_) => break,
             }
@@ -107,10 +119,16 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
             }
         }
     });
+    let idle_timeout = Duration::from_secs_f64(net.idle_timeout);
     let mut writer_done = false;
     let reason = loop {
+        // FIN 없이 사라진 연결(와이파이 끊김, 절전)은 쓰기 쪽에서는 송신 버퍼가 다 찰 때까지 알 수 없어서,
+        // 그동안 정원 한 자리를 차지합니다. 받는 쪽에 시간 제한을 둬서 빨리 내보냅니다.
         let frame = tokio::select! {
-            f = next_frame(&mut stream) => f,
+            f = timeout(idle_timeout, next_frame(&mut stream)) => match f {
+                Ok(f) => f,
+                Err(_) => break "받은 프레임 없음 (시간 초과)",
+            },
             _ = &mut writer, if !writer_done => {
                 writer_done = true;
                 break "보내기 실패 또는 쓰기 시간 초과";
@@ -209,15 +227,32 @@ async fn join_room(
             })
             .await;
         if sent.is_err() {
+            forget_dead_room(&rooms, code, handle.id);
             continue;
         }
         match reply_rx.await {
             Ok(JoinReply::Accepted(id)) => return Ok((handle, id)),
             Ok(JoinReply::Full) => return Err(RejectReason::RoomFull),
-            Ok(JoinReply::Closing) | Err(_) => continue,
+            Ok(JoinReply::SendFailed) => return Err(RejectReason::ServerError),
+            // 닫히는 방은 `close()`에서 맵에서 스스로 빠지므로 다시 찾으면 새 방을 만듭니다.
+            Ok(JoinReply::Closing) => continue,
+            Err(_) => {
+                forget_dead_room(&rooms, code, handle.id);
+                continue;
+            }
         }
     }
     Err(RejectReason::ServerError)
+}
+
+/// 방 태스크가 `close()`를 거치지 않고 끝났으면(패닉 등) 맵에 죽은 핸들이 남아, 그대로 두면 서버를 다시 띄울
+/// 때까지 그 방 코드로 들어갈 수 없습니다. 그사이 같은 코드로 새로 만든 방은 지우지 않도록 번호를 확인합니다.
+fn forget_dead_room(rooms: &Rooms, code: &str, id: u64) {
+    let mut rooms = rooms.lock().unwrap_or_else(|e| e.into_inner());
+    if rooms.get(code).is_some_and(|h| h.id == id) {
+        crate::log!("[방 {code}] 방 태스크가 응답하지 않아 목록에서 지움");
+        rooms.remove(code);
+    }
 }
 
 /// 라운드 시드. 클라이언트가 맞힐 수 없어야 하므로(architecture.md 6절) 방 번호 같은 순번이 아니라
@@ -304,5 +339,52 @@ async fn next_frame(stream: &mut futures_util::stream::SplitStream<WebSocket>) -
         Ok(Message::Text(t)) => Some(Frame::Text(t.as_str().to_owned())),
         Ok(Message::Ping(_) | Message::Pong(_)) => Some(Frame::Control),
         Ok(Message::Binary(_) | Message::Close(_)) | Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Inner, ServerOptions, Setup};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    fn app() -> AppState {
+        let opts = ServerOptions {
+            bind: ([127, 0, 0, 1], 0).into(),
+            static_dir: None,
+            config_path: "../../config/balance.toml".into(),
+            map_path: "../../maps/test.txt".into(),
+            default_lag: LagSpec::default(),
+        };
+        let setup = Setup::load(&opts.config_path, &opts.map_path).unwrap();
+        AppState(Arc::new(Inner {
+            rooms: Arc::new(Mutex::new(HashMap::new())),
+            net: setup.cfg.net.clone(),
+            opts,
+            next_id: AtomicU64::new(1),
+        }))
+    }
+
+    #[tokio::test]
+    async fn dead_room_handle_is_replaced_by_a_new_room() {
+        let app = app();
+        let (dead_tx, dead_rx) = mpsc::channel(1);
+        drop(dead_rx);
+        app.rooms().lock().unwrap().insert(
+            "DEAD".into(),
+            RoomHandle {
+                id: 999,
+                tx: dead_tx,
+            },
+        );
+        let (out_tx, _out_rx) = mpsc::channel(16);
+        let (handle, _) = join_room(&app, "DEAD", "가", out_tx, LagSpec::default(), 1)
+            .await
+            .unwrap();
+        assert_ne!(handle.id, 999);
+        let current = app.rooms().lock().unwrap().get("DEAD").map(|h| h.id);
+        assert_eq!(current, Some(handle.id));
     }
 }

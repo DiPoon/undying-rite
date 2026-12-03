@@ -83,6 +83,8 @@ pub struct NetSection {
     pub send_queue_max: u32,
     pub write_timeout: f64,
     pub join_timeout: f64,
+    pub idle_timeout: f64,
+    pub keepalive_interval: f64,
     pub room_idle_close: f64,
 }
 
@@ -227,6 +229,15 @@ impl BalanceConfig {
         c.u("net.send_queue_max", n.send_queue_max, 8, 100_000);
         c.f("net.write_timeout", n.write_timeout, 0.1, 60.0);
         c.f("net.join_timeout", n.join_timeout, 0.5, 120.0);
+        c.f("net.idle_timeout", n.idle_timeout, 1.0, 120.0);
+        c.f("net.keepalive_interval", n.keepalive_interval, 0.1, 60.0);
+        // Pong 하나가 조금 늦어도 끊지 않도록, 시간 제한 안에 Ping이 두 번은 나가야 합니다.
+        if n.keepalive_interval * 2.0 > n.idle_timeout {
+            c.0.push(format!(
+                "net.keepalive_interval = {}의 두 배가 net.idle_timeout = {}보다 크면 살아 있는 연결도 끊길 수 있습니다",
+                n.keepalive_interval, n.idle_timeout
+            ));
+        }
         c.f("net.room_idle_close", n.room_idle_close, 0.5, 600.0);
         let cl = &self.client;
         c.f("client.interp_delay", cl.interp_delay, 0.0, 2.0);
@@ -300,10 +311,11 @@ impl BalanceConfig {
     }
 
     /// 이 설정의 정상 클라이언트가 초당 보내는 메시지 수: 틱마다 입력 하나(서버 틱 속도 보정으로 최대
-    /// `rate_max_deviation`만큼 더)와 지연 측정.
+    /// `rate_max_deviation`만큼 더), 지연 측정, 서버 Ping에 대한 Pong(메시지 수 제한은 제어 프레임도 셉니다).
     pub fn normal_messages_per_second(&self) -> f64 {
         f64::from(self.sim.tick_rate) * (1.0 + self.client.rate_max_deviation)
             + 1.0 / self.client.ping_interval
+            + 1.0 / self.net.keepalive_interval
     }
 
     /// 연결의 메시지 수 한도 `limit`가 이 설정의 정상 송신량을 넉넉히 받는지. 모자라면 모든 연결이 곧바로 끊깁니다.
@@ -404,6 +416,20 @@ mod tests {
                     items
                         .iter()
                         .any(|m| m.contains("net.max_messages_per_second")),
+                    "{items:?}"
+                );
+            }
+            other => panic!("교차 검사 오류가 나야 합니다: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keepalive_must_fit_twice_in_idle_timeout() {
+        let text = REAL.replace("keepalive_interval = 1.0", "keepalive_interval = 3.0");
+        match BalanceConfig::from_toml_str(&text) {
+            Err(ConfigError::OutOfRange(items)) => {
+                assert!(
+                    items.iter().any(|m| m.contains("net.keepalive_interval")),
                     "{items:?}"
                 );
             }

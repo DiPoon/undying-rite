@@ -115,6 +115,8 @@ pub enum Status {
     Joined,
     Rejected,
     Error,
+    /// 입장 전이나 입장 뒤에 서버와의 연결이 끊김
+    Disconnected,
 }
 
 #[derive(Debug, Clone, Serialize)]

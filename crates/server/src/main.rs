@@ -13,11 +13,11 @@ const USAGE: &str = "\
   --jitter-ms 밀리초     왕복 지연의 흔들림 폭(±). 기본 0
 연결마다 지연을 바꾸려면 브라우저 주소에 ?lag=150&jitter=30 을 붙입니다. 붙이지 않은 연결에는 --lag-ms, --jitter-ms가 적용됩니다.
 설정 파일은 방을 새로 만들 때마다 다시 읽습니다. 단, [net]의 연결 제한값(max_message_bytes, max_messages_per_second,
-message_burst, send_queue_max, write_timeout, join_timeout, room_idle_close)은 서버를 띄울 때만 읽으므로
-바꾸려면 다시 띄워야 합니다.";
+message_burst, send_queue_max, write_timeout, join_timeout, idle_timeout, keepalive_interval, room_idle_close)은
+서버를 띄울 때만 읽으므로 바꾸려면 다시 띄워야 합니다.";
 
 /// 도움말을 요청하면 `Ok(None)`.
-fn parse_args() -> Result<Option<ServerOptions>, String> {
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<ServerOptions>, String> {
     let mut opts = ServerOptions {
         bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
         static_dir: Some(PathBuf::from("web/dist")),
@@ -25,30 +25,28 @@ fn parse_args() -> Result<Option<ServerOptions>, String> {
         map_path: PathBuf::from("maps/test.txt"),
         default_lag: LagSpec::default(),
     };
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     let (mut lag, mut jitter) = (0u32, 0u32);
     while let Some(flag) = args.next() {
-        if flag == "--help" || flag == "-h" {
-            return Ok(None);
-        }
-        let value = args
-            .next()
-            .ok_or_else(|| format!("{flag}에 값이 없습니다"))?;
-        let num = |v: &str| {
+        // 옵션 이름을 먼저 확인하고, 값은 값이 필요한 옵션에서만 꺼냅니다.
+        let mut value = || args.next().ok_or_else(|| format!("{flag}에 값이 없습니다"));
+        let num = |v: String| {
             v.parse::<u32>()
                 .map_err(|_| format!("{flag}의 값 {v}가 숫자가 아닙니다"))
         };
         match flag.as_str() {
+            "--help" | "-h" => return Ok(None),
             "--bind" => {
-                opts.bind = value
+                let v = value()?;
+                opts.bind = v
                     .parse()
-                    .map_err(|_| format!("주소 {value}를 읽지 못했습니다"))?
+                    .map_err(|_| format!("주소 {v}를 읽지 못했습니다"))?
             }
-            "--static" => opts.static_dir = Some(PathBuf::from(value)),
-            "--config" => opts.config_path = PathBuf::from(value),
-            "--map" => opts.map_path = PathBuf::from(value),
-            "--lag-ms" => lag = num(&value)?,
-            "--jitter-ms" => jitter = num(&value)?,
+            "--static" => opts.static_dir = Some(PathBuf::from(value()?)),
+            "--config" => opts.config_path = PathBuf::from(value()?),
+            "--map" => opts.map_path = PathBuf::from(value()?),
+            "--lag-ms" => lag = num(value()?)?,
+            "--jitter-ms" => jitter = num(value()?)?,
             _ => return Err(format!("모르는 옵션 {flag}")),
         }
     }
@@ -67,7 +65,7 @@ fn parse_args() -> Result<Option<ServerOptions>, String> {
 
 #[tokio::main]
 async fn main() {
-    let opts = match parse_args() {
+    let opts = match parse_args(std::env::args().skip(1)) {
         Ok(Some(o)) => o,
         Ok(None) => {
             println!("{USAGE}");
@@ -93,5 +91,26 @@ async fn main() {
             eprintln!("서버를 띄우지 못했습니다: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<LagSpec>, String> {
+        parse_args(args.iter().map(|a| a.to_string())).map(|o| o.map(|o| o.default_lag))
+    }
+
+    #[test]
+    fn options_are_checked_before_their_values() {
+        assert_eq!(parse(&["--lag-ms", "150"]), Ok(Some(LagSpec::new(150, 0))));
+        assert_eq!(parse(&["--lag-ms", "150", "--help"]), Ok(None));
+        assert_eq!(parse(&["--verbose"]), Err("모르는 옵션 --verbose".into()));
+        assert_eq!(
+            parse(&["--verbose", "1"]),
+            Err("모르는 옵션 --verbose".into())
+        );
+        assert_eq!(parse(&["--lag-ms"]), Err("--lag-ms에 값이 없습니다".into()));
     }
 }

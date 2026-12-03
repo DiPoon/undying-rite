@@ -93,16 +93,13 @@ async function play(room: string, name: string): Promise<void> {
   if (jitter !== null) query.set('jitter_ms', jitter);
   const qs = query.toString();
   const ws = new WebSocket(`${scheme}://${location.host}/ws${qs === '' ? '' : `?${qs}`}`);
-  let closed = false;
   ws.onopen = () => ws.send(joinMsg);
   ws.onmessage = (e) => {
     if (typeof e.data !== 'string') return;
     const err = client.on_message(e.data, performance.now());
     if (err) console.warn(err);
   };
-  ws.onclose = () => {
-    closed = true;
-  };
+  ws.onclose = () => client.on_disconnect();
 
   const debugEl = el('debug');
   let mapRev = 0;
@@ -128,7 +125,7 @@ async function play(room: string, name: string): Promise<void> {
       showBanner(S.reject[code] ?? S.rejectUnknown);
     } else if (rs.status === 'error') {
       showBanner(rs.error);
-    } else if (closed) {
+    } else if (rs.status === 'disconnected') {
       showBanner(S.disconnected);
     } else {
       showBanner(rs.status === 'joined' ? null : S.connecting);

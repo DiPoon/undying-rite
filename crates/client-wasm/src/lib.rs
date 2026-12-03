@@ -34,6 +34,11 @@ impl WasmClient {
         self.inner.on_message(text, now_ms).err()
     }
 
+    /// WebSocket이 닫혔을 때 부릅니다. 그 뒤로는 예측을 멈춥니다.
+    pub fn on_disconnect(&mut self) {
+        self.inner.on_disconnect();
+    }
+
     pub fn set_viewport(&mut self, width_px: f64, height_px: f64) {
         self.inner.set_viewport(width_px, height_px);
     }

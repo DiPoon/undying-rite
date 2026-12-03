@@ -52,6 +52,8 @@ pub enum JoinReply {
     Full,
     /// 방이 닫히는 중이라 새 방을 만들어 다시 들어가야 합니다
     Closing,
+    /// 환영 메시지를 보내지 못해 바로 내보냄. 그 연결의 송신 쪽이 이미 막히거나 닫힌 것이라 다시 시도하지 않습니다
+    SendFailed,
 }
 
 #[derive(Clone)]
@@ -274,6 +276,9 @@ impl Room {
         );
         self.had_players = true;
         self.send_or_drop(id, &welcome);
+        if !self.players.contains_key(&id) {
+            return JoinReply::SendFailed;
+        }
         crate::log!(
             "[방 {}] {name}({}) 입장, {}명",
             self.code,
@@ -456,6 +461,34 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         h.tx.send(RoomMsg::Report { reply: tx }).await.unwrap();
         rx.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn join_fails_when_welcome_cannot_be_sent() {
+        let setup = Arc::new(
+            Setup::load(
+                Path::new("../../config/balance.toml"),
+                Path::new("../../maps/test.txt"),
+            )
+            .unwrap(),
+        );
+        let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+        let h = spawn_room("T".into(), 1, setup, 1, rooms, Duration::from_secs(60));
+        let (out_tx, out_rx) = mpsc::channel(4);
+        drop(out_rx);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        h.tx.send(RoomMsg::Join {
+            name: "가".into(),
+            out: out_tx,
+            lag: LagSpec::default(),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        assert!(matches!(reply_rx.await.unwrap(), JoinReply::SendFailed));
+        // 방금 넣은 플레이어를 내보내 방이 비었으므로 방은 닫힙니다.
+        let closed = tokio::time::timeout(Duration::from_secs(1), h.tx.closed()).await;
+        assert!(closed.is_ok(), "빈 방이 닫히지 않음");
     }
 
     #[tokio::test(start_paused = true)]
