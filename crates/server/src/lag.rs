@@ -24,6 +24,15 @@ impl LagSpec {
         }
     }
 
+    /// 연결이 주소로 요청한 지연. 서버 기본값보다 작게는 줄일 수 없습니다. 운영자가 `--lag-ms`로 모두에게 같은
+    /// 지연을 준 시험에서 한 사람이 주소로 자기 지연만 없애지 못하게 하려는 것이고, 늘리는 것은 그 연결만 손해입니다.
+    pub fn requested(default: LagSpec, rtt_ms: Option<u32>, jitter_ms: Option<u32>) -> Self {
+        LagSpec::new(
+            rtt_ms.map_or(default.rtt_ms, |v| v.max(default.rtt_ms)),
+            jitter_ms.map_or(default.jitter_ms, |v| v.max(default.jitter_ms)),
+        )
+    }
+
     pub fn is_zero(&self) -> bool {
         self.rtt_ms == 0 && self.jitter_ms == 0
     }
@@ -90,6 +99,27 @@ pub fn delay_line<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_lag_cannot_go_below_server_default() {
+        let none = LagSpec::default();
+        assert_eq!(LagSpec::requested(none, None, None), none);
+        assert_eq!(
+            LagSpec::requested(none, Some(150), Some(30)),
+            LagSpec::new(150, 30)
+        );
+        let server = LagSpec::new(150, 30);
+        assert_eq!(LagSpec::requested(server, None, None), server);
+        assert_eq!(LagSpec::requested(server, Some(0), Some(0)), server);
+        assert_eq!(
+            LagSpec::requested(server, Some(300), Some(10)),
+            LagSpec::new(300, 30)
+        );
+        assert_eq!(
+            LagSpec::requested(server, Some(u32::MAX), None).rtt_ms,
+            MAX_INJECTED_RTT_MS
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn keeps_order_and_delays_within_bounds() {

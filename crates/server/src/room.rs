@@ -183,6 +183,11 @@ impl Room {
                             scheduled = 0;
                             break;
                         }
+                        // 밀린 틱을 연달아 돌리는 동안에도 이미 도착한 입력을 먼저 대기열에 넣습니다. 그러지 않으면
+                        // 제때 온 입력이 있는데도 대기열이 비어 직전 입력을 대신 쓰고, 나중에 읽힌 입력은 늦었다고 버려집니다.
+                        while let Ok(m) = rx.try_recv() {
+                            self.handle(m);
+                        }
                         self.tick();
                         scheduled += 1;
                         ran += 1;
@@ -431,5 +436,86 @@ impl Room {
             }
         }
         crate::log!("[방 {}] 닫힘 ({}틱)", self.code, self.state.tick);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn moving() -> CharacterInput {
+        CharacterInput {
+            move_x: 1,
+            move_y: 0,
+            aim: 0.0,
+        }
+    }
+
+    async fn report(h: &RoomHandle) -> RoomReport {
+        let (tx, rx) = oneshot::channel();
+        h.tx.send(RoomMsg::Report { reply: tx }).await.unwrap();
+        rx.await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_ticks_use_inputs_that_already_arrived() {
+        let setup = Arc::new(
+            Setup::load(
+                Path::new("../../config/balance.toml"),
+                Path::new("../../maps/test.txt"),
+            )
+            .unwrap(),
+        );
+        let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+        let h = spawn_room("T".into(), 1, setup, 1, rooms, Duration::from_secs(60));
+        let (out_tx, _out_rx) = mpsc::channel(4096);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        h.tx.send(RoomMsg::Join {
+            name: "가".into(),
+            out: out_tx,
+            lag: LagSpec::default(),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        let JoinReply::Accepted(player) = reply_rx.await.unwrap() else {
+            panic!("입장 실패");
+        };
+        let tick = Duration::from_secs_f64(1.0 / 30.0);
+        let mut seq = 0;
+        let send = |seq: u32| {
+            h.tx.try_send(RoomMsg::Input {
+                player,
+                seq,
+                input: moving(),
+            })
+            .unwrap();
+        };
+        // 한 틱에 하나씩 보내며 버퍼를 채운 상태로 만듭니다.
+        for _ in 0..60 {
+            seq += 1;
+            send(seq);
+            tokio::time::advance(tick).await;
+        }
+        // 방 태스크가 돌지 못하는 동안 입력 5개가 제때 도착하고, 그 뒤 방이 5틱 늦게 깨어납니다.
+        // 깨어날 때 타이머와 채널 중 어느 쪽이 먼저 처리될지는 실행마다 달라서, 여러 번 반복해야
+        // 고치기 전 동작이 우연히 통과하지 않습니다(8번일 때 6번 중 1번 통과).
+        for _ in 0..40 {
+            for _ in 0..5 {
+                seq += 1;
+                send(seq);
+            }
+            tokio::time::advance(tick * 5).await;
+            for _ in 0..30 {
+                seq += 1;
+                send(seq);
+                tokio::time::advance(tick).await;
+            }
+        }
+        let r = report(&h).await;
+        let q = &r.players[0].queue;
+        assert_eq!(q.starved_ticks, 0, "{q:?}");
+        assert_eq!(q.late, 0, "{q:?}");
     }
 }

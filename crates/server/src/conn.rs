@@ -6,6 +6,7 @@ use crate::lag::{LagSpec, delay_line};
 use crate::room::{JoinReply, RoomHandle, RoomMsg, spawn_room};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
+use shared::config::NetSection;
 use shared::protocol::{self, ClientMsg, PROTOCOL_VERSION, RejectReason, ServerMsg};
 use shared::sim::PlayerId;
 use std::sync::Arc;
@@ -21,8 +22,11 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
     let net = app.net().clone();
     let max_bytes = net.max_message_bytes as usize;
 
+    // 입장 전에도 같은 한도로 셉니다. 그러지 않으면 입장 메시지 없이 Ping만 보내는 연결이 입장 대기 시간 내내
+    // 제한 없이 프레임을 해석하게 하고 자동 Pong을 쓰게 합니다.
+    let mut limit = MessageLimit::new(&net);
     let join_wait = Duration::from_secs_f64(net.join_timeout);
-    let first = match timeout(join_wait, next_text(&mut stream)).await {
+    let first = match timeout(join_wait, next_text(&mut stream, &mut limit)).await {
         Ok(Some(t)) => t,
         _ => return,
     };
@@ -103,12 +107,6 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
             }
         }
     });
-    // 메시지 수 제한은 토큰 버킷입니다. 망이나 서버가 몇 초 멈췄다 풀리면 쌓여 있던 정상 메시지가 한꺼번에
-    // 읽히는데, 멈춘 시간만큼 토큰도 다시 차 있으므로 끊기지 않습니다. 오래 보내는 양은 초당 한도를 넘지 못합니다.
-    let refill_per_sec = f64::from(net.max_messages_per_second);
-    let burst = f64::from(net.message_burst);
-    let mut tokens = burst;
-    let mut last_refill = Instant::now();
     let mut writer_done = false;
     let reason = loop {
         let frame = tokio::select! {
@@ -121,14 +119,9 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
         let Some(frame) = frame else {
             break "연결 끊김";
         };
-        // 제어 프레임(Ping/Pong)도 서버가 받아 처리하는 것이므로 같은 한도로 셉니다.
-        let now = Instant::now();
-        tokens = (tokens + (now - last_refill).as_secs_f64() * refill_per_sec).min(burst);
-        last_refill = now;
-        if tokens < 1.0 {
+        if !limit.take() {
             break "초당 메시지 수 초과";
         }
-        tokens -= 1.0;
         let Frame::Text(text) = frame else {
             continue;
         };
@@ -246,11 +239,53 @@ async fn reject(
     let _ = sink.close().await;
 }
 
-/// 다음 글자 메시지. 제어 프레임은 건너뜁니다. 입장 메시지를 기다릴 때만 쓰고, 입장 뒤에는 `next_frame`으로
-/// 제어 프레임까지 메시지 수 제한에 셉니다.
-async fn next_text(stream: &mut futures_util::stream::SplitStream<WebSocket>) -> Option<String> {
+/// 연결 하나의 메시지 수 제한 (토큰 버킷). 제어 프레임(Ping/Pong)도 서버가 받아 처리하는 것이므로 같이 셉니다.
+/// 망이나 서버가 몇 초 멈췄다 풀리면 쌓여 있던 정상 메시지가 한꺼번에 읽히는데, 멈춘 시간만큼 토큰도 다시 차 있으므로
+/// 끊기지 않습니다. 오래 보내는 양은 초당 한도를 넘지 못합니다.
+struct MessageLimit {
+    tokens: f64,
+    burst: f64,
+    per_sec: f64,
+    last: Instant,
+}
+
+impl MessageLimit {
+    fn new(net: &NetSection) -> Self {
+        let burst = f64::from(net.message_burst);
+        MessageLimit {
+            tokens: burst,
+            burst,
+            per_sec: f64::from(net.max_messages_per_second),
+            last: Instant::now(),
+        }
+    }
+
+    /// 프레임 하나를 셉니다. 한도를 넘었으면 `false`.
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        self.tokens =
+            (self.tokens + (now - self.last).as_secs_f64() * self.per_sec).min(self.burst);
+        self.last = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
+/// 다음 글자 메시지. 입장 메시지를 기다릴 때 쓰고, 건너뛰는 제어 프레임도 메시지 수 제한에 셉니다.
+/// 연결이 끝나거나 한도를 넘으면 `None`.
+async fn next_text(
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    limit: &mut MessageLimit,
+) -> Option<String> {
     loop {
-        match next_frame(stream).await? {
+        let frame = next_frame(stream).await?;
+        if !limit.take() {
+            return None;
+        }
+        match frame {
             Frame::Text(t) => return Some(t),
             Frame::Control => continue,
         }

@@ -83,7 +83,7 @@ pub struct ServerOptions {
     pub static_dir: Option<PathBuf>,
     pub config_path: PathBuf,
     pub map_path: PathBuf,
-    /// 주소에 지연을 지정하지 않은 연결에 넣을 지연
+    /// 연결에 넣을 지연. 연결이 주소로 더 큰 값을 지정할 수는 있지만 이보다 작게는 못 줄입니다.
     pub default_lag: LagSpec,
 }
 
@@ -181,7 +181,7 @@ pub async fn start(opts: ServerOptions) -> Result<ServerHandle, String> {
     Ok(ServerHandle { addr, state })
 }
 
-/// `/ws?lag_ms=150&jitter_ms=30`처럼 연결마다 지연을 지정할 수 있습니다 (왕복 기준).
+/// `/ws?lag_ms=150&jitter_ms=30`처럼 연결마다 지연을 지정할 수 있습니다 (왕복 기준). 서버 기본값보다 작게는 못 줄입니다.
 async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<HashMap<String, String>>,
@@ -189,10 +189,7 @@ async fn ws_handler(
 ) -> Response {
     let parse = |k: &str| q.get(k).and_then(|v| v.parse::<u32>().ok());
     let default = app.0.opts.default_lag;
-    let lag = LagSpec::new(
-        parse("lag_ms").unwrap_or(default.rtt_ms),
-        parse("jitter_ms").unwrap_or(default.jitter_ms),
-    );
+    let lag = LagSpec::requested(default, parse("lag_ms"), parse("jitter_ms"));
     let limit = app.net().max_message_bytes as usize;
     let conn_id = app.next_id();
     ws.max_message_size(limit)

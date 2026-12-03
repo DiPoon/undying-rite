@@ -22,9 +22,14 @@ const RECENT_ERROR_WINDOW_MS: f64 = 5000.0;
 /// 보간용 상태 보관 개수에 더하는 여유 (초)
 const SNAPSHOT_MARGIN_S: f64 = 1.0;
 
-/// 재생 시각은 가장 새 상태보다 최대 (보간 지연 + 도착 기록 창)만큼 뒤에 있을 수 있으므로 그만큼 보관합니다.
+/// 재생 시각이 가장 새 상태보다 뒤에 있을 수 있는 최대 시간 (초). `PlaybackParams::max_behind_ticks`로 잘립니다.
+fn max_playback_behind_s(cfg: &BalanceConfig) -> f64 {
+    cfg.client.interp_delay + cfg.client.interp_arrival_window
+}
+
+/// 재생 시각이 가장 새 상태보다 `max_playback_behind_s`보다 더 뒤로 가지 않으므로 그만큼에 여유를 더해 보관합니다.
 fn snapshot_capacity(cfg: &BalanceConfig) -> usize {
-    let seconds = cfg.client.interp_delay + cfg.client.interp_arrival_window + SNAPSHOT_MARGIN_S;
+    let seconds = max_playback_behind_s(cfg) + SNAPSHOT_MARGIN_S;
     libm::ceil(seconds * f64::from(cfg.sim.tick_rate)) as usize
 }
 /// 그릴 상태를 JSON으로 만들지 못했을 때의 마지막 대체값. `RenderState`의 모든 필드를 갖춥니다.
@@ -258,6 +263,7 @@ impl Client {
             rate_adjust: cl.interp_rate_adjust,
             starved_slowdown: cl.interp_starved_slowdown,
             snap_ticks: params.seconds_to_ticks(cl.interp_snap),
+            max_behind_ticks: params.seconds_to_ticks(max_playback_behind_s(&cfg)),
         });
         let rate = RateEstimator::new(RateParams {
             window_ms: cl.rate_window * 1000.0,

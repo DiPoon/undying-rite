@@ -172,16 +172,16 @@ pub fn normalize_room_code(raw: &str) -> Option<String> {
     ok.then(|| code.to_ascii_uppercase())
 }
 
-/// 이름은 앞뒤 공백을 뺀 1~16자이고, 제어 문자와 보이지 않는 서식 문자를 넣을 수 없으며, 보이는 글자가 하나 이상
-/// 있어야 합니다. 서식 문자를 허용하면 폭 없는 공백만으로 빈 이름을 만들거나, 방향 덮어쓰기로 다른 사람 이름처럼
-/// 보이게 꾸밀 수 있습니다.
+/// 이름은 앞뒤 공백을 뺀 1~16자이고, 제어 문자, 보이지 않는 서식 문자, 아무것도 그리지 않는 글자를 넣을 수 없으며,
+/// 결합 부호나 변이 선택자가 아닌 보이는 글자가 하나 이상 있어야 합니다. 이런 문자를 허용하면 폭 없는 공백이나
+/// 한글 채움 문자만으로 빈 이름을 만들거나, 방향 덮어쓰기로 다른 사람 이름처럼 보이게 꾸밀 수 있습니다.
 pub fn normalize_name(raw: &str) -> Option<String> {
     let name = raw.trim();
     let ok = name.chars().count() <= NAME_MAX_CHARS
         && !name
             .chars()
-            .any(|c| c.is_control() || is_invisible_format(c))
-        && name.chars().any(|c| !c.is_whitespace());
+            .any(|c| c.is_control() || is_invisible_format(c) || is_blank_letter(c))
+        && name.chars().any(|c| !c.is_whitespace() && !is_modifier(c));
     ok.then(|| name.to_string())
 }
 
@@ -197,6 +197,29 @@ fn is_invisible_format(c: char) -> bool {
             | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// 글자로 분류되지만 아무것도 그리지 않는 문자(한글 채움 문자, 점자 빈칸). 공백이 아니라서 trim으로도 지워지지 않습니다.
+fn is_blank_letter(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+    )
+}
+
+/// 앞 글자의 모양만 바꾸는 문자(결합 부호, 변이 선택자). 이름에 쓸 수는 있지만 이것만으로는 보이는 글자가 아닙니다.
+fn is_modifier(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -291,5 +314,26 @@ mod tests {
         assert_eq!(normalize_name("a\u{202E}b"), None, "방향 덮어쓰기");
         assert_eq!(normalize_name("\u{FEFF}민수"), None);
         assert_eq!(normalize_name(""), None);
+        for blank in ["\u{3164}", "\u{FFA0}", "\u{115F}\u{1160}", "\u{2800}"] {
+            assert_eq!(normalize_name(blank), None, "{blank:?}");
+        }
+        assert_eq!(
+            normalize_name("\u{3164}민수"),
+            None,
+            "한글 채움 문자로 앞을 비움"
+        );
+        assert_eq!(normalize_name("\u{E0041}"), None, "태그 문자");
+        assert_eq!(
+            normalize_name("a\u{E0041}\u{E0042}"),
+            None,
+            "태그 문자로 숨긴 글"
+        );
+        assert_eq!(normalize_name("\u{FE0F}"), None, "변이 선택자만");
+        assert_eq!(normalize_name("\u{0301}\u{0301}"), None, "결합 부호만");
+        assert_eq!(normalize_name("e\u{0301}").as_deref(), Some("e\u{0301}"));
+        assert_eq!(
+            normalize_name("\u{2764}\u{FE0F}").as_deref(),
+            Some("\u{2764}\u{FE0F}")
+        );
     }
 }

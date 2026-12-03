@@ -82,6 +82,8 @@ pub struct PlaybackParams {
     pub starved_slowdown: f64,
     /// 목표와 이만큼 넘게 벌어지면 따라가지 않고 바로 맞춤 (틱)
     pub snap_ticks: f64,
+    /// 재생 시각은 가장 새 상태보다 이만큼 넘게 뒤로 가지 않음 (틱). 보간용 상태 보관 개수가 이 값을 전제로 정해집니다.
+    pub max_behind_ticks: f64,
 }
 
 impl Playback {
@@ -127,6 +129,12 @@ impl Playback {
         let Some(target) = self.target(now_ms, rate, delay_ticks) else {
             return;
         };
+        // 서버에서 오는 방향이 몇 초 멈췄다가 상태가 한꺼번에 오면, 창 안의 도착이 전부 그 묶음이라 목표가 묶음의
+        // 가장 오래된 틱까지 끌려갑니다. 그 틱은 이미 보관 개수 밖으로 밀려났을 수 있어서 아래를 자릅니다.
+        let floor = newest_tick.map_or(f64::NEG_INFINITY, |n| {
+            n as f64 - self.params.max_behind_ticks
+        });
+        let target = target.max(floor);
         let next = match self.tick {
             None => target,
             Some(t) => {
@@ -146,7 +154,7 @@ impl Playback {
                 }
             }
         };
-        self.tick = Some(next);
+        self.tick = Some(next.max(floor));
     }
 
     pub fn tick(&self) -> Option<f64> {
@@ -243,6 +251,7 @@ mod tests {
             rate_adjust: 0.1,
             starved_slowdown: 0.5,
             snap_ticks: 10.0,
+            max_behind_ticks: 63.0,
         })
     }
 
@@ -304,5 +313,32 @@ mod tests {
         p.advance(now + 10.0, 10.0, 1.0 / tick_ms, delay, Some(300));
         let after = p.tick().unwrap();
         assert!(after - before <= 10.0 / tick_ms * 1.1 + 1e-9);
+    }
+
+    #[test]
+    fn playback_stays_within_max_behind_after_a_burst() {
+        let mut p = playback();
+        let tick_ms = 1000.0 / 30.0;
+        let rate = 1.0 / tick_ms;
+        let delay = 3.0;
+        let mut now = 0.0;
+        for tick in 0..300u64 {
+            now = tick as f64 * tick_ms + 75.0;
+            p.on_state(tick, now);
+            p.advance(now, tick_ms, rate, delay, Some(tick));
+        }
+        // 4초 동안 아무것도 오지 않다가 그동안의 상태 120개가 한꺼번에 도착합니다.
+        let mut last = now;
+        now += 4000.0;
+        for tick in 300..420u64 {
+            p.on_state(tick, now);
+        }
+        for frame in 0..120 {
+            p.advance(now, now - last, rate, delay, Some(419));
+            let t = p.tick().unwrap();
+            assert!(t >= 419.0 - 63.0 - 1e-9, "{frame}번째 프레임 재생 시각 {t}");
+            last = now;
+            now += tick_ms;
+        }
     }
 }
