@@ -492,10 +492,14 @@ impl Session {
             }
         }
 
+        // 멈춘 동안 서버가 직전 입력으로 채운 칸은 그 시간을 이미 쓴 것입니다. 그 시간분 입력을 새 번호로 또 만들면
+        // 서버 대기열이 그만큼 길어진 채 남아, 이 플레이어가 다른 사람 화면에 한동안 늦게 보입니다.
+        let skipped = self.predictor.take_skipped_slots();
         // 프레임 사이가 너무 길면(탭이 숨겨졌다 돌아온 경우 등) 그 사이의 시간은 예측에 쓰지 않고 버립니다.
         if self.predictor.is_active() && dt <= self.cfg.client.max_frame_gap * 1000.0 {
             // 명목 틱레이트가 아니라 서버 틱이 이 시계로 실제로 가는 속도로 진행합니다.
             self.accum_ticks += dt * self.ticks_per_ms();
+            self.accum_ticks = (self.accum_ticks - f64::from(skipped)).max(0.0);
             let max_ticks = self.cfg.client.max_catchup_ticks;
             let due = libm::floor(self.accum_ticks) as u32;
             let mut ticks = 0;
@@ -720,6 +724,64 @@ mod tests {
                 .any(|m| m.contains(r#""type":"ping","client_time":10.0"#)),
             "{out:?}"
         );
+    }
+
+    fn state_with_me(tick: u64, ack: u32) -> String {
+        protocol::encode(&ServerMsg::State {
+            tick,
+            skipped: 0,
+            ack,
+            me: Some(shared::sim::Character {
+                id: PlayerId(1),
+                pos: Vec2::new(1.5, 1.5),
+                vel: Vec2::new(0.0, 0.0),
+                facing: 0.0,
+            }),
+            others: vec![],
+        })
+        .unwrap()
+    }
+
+    fn joined_client() -> Client {
+        let welcome = protocol::encode(&ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            player_id: PlayerId(1),
+            room: "T".into(),
+            balance: include_str!("../../../config/balance.toml").into(),
+            map: include_str!("../../../maps/test.txt").into(),
+            lag_ms: 0,
+            jitter_ms: 0,
+        })
+        .unwrap();
+        let mut c = Client::new();
+        c.set_viewport(1280.0, 720.0);
+        c.on_message(&welcome, 0.0).unwrap();
+        c.on_message(&state_with_me(0, 0), 0.0).unwrap();
+        c
+    }
+
+    #[test]
+    fn slots_the_server_filled_are_not_sent_again() {
+        let inputs = |out: Vec<String>| {
+            out.iter()
+                .filter(|m| m.contains(r#""type":"input""#))
+                .count()
+        };
+        let mut c = joined_client();
+        c.set_keys(false, false, false, true);
+        let mut now = 0.0;
+        let mut sent = 0;
+        for _ in 0..30 {
+            now += 1000.0 / 30.0;
+            sent += inputs(c.update(now));
+        }
+        // 210ms(6.3틱) 멈춘 동안 서버는 버퍼를 다 쓰고 3칸을 직전 입력으로 채웠고, 그 상태가 다음 프레임보다 먼저 처리됩니다.
+        c.on_message(&state_with_me(30, sent as u32 + 3), now + 200.0)
+            .unwrap();
+        now += 210.0;
+        // 남은 시간은 3.3틱에 지난 프레임의 자투리(1틱 미만)를 더한 만큼입니다. 고치기 전에는 6~7개를 보냈습니다.
+        let n = inputs(c.update(now));
+        assert!((3..=4).contains(&n), "보낸 입력 {n}개");
     }
 
     #[test]

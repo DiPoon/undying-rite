@@ -65,6 +65,8 @@ impl PredictionStats {
 #[derive(Debug, Default)]
 pub struct Predictor {
     next_seq: u32,
+    /// 서버가 이미 대신 채워서 번호를 건너뛴 칸 수. 그 칸의 시간은 서버가 이미 썼으므로 로컬 틱에서도 빼야 합니다.
+    skipped_slots: u32,
     pending: VecDeque<(u32, CharacterInput)>,
     current: Option<Character>,
     previous: Option<Character>,
@@ -88,6 +90,11 @@ impl Predictor {
 
     pub fn last_seq(&self) -> u32 {
         self.next_seq
+    }
+
+    /// 지난번 이후 번호를 건너뛴 칸 수를 돌려주고 0으로 되돌립니다.
+    pub fn take_skipped_slots(&mut self) -> u32 {
+        std::mem::take(&mut self.skipped_slots)
     }
 
     /// 로컬 틱 하나: 입력에 일련번호를 붙여 보관하고 즉시 자기 캐릭터를 진행합니다.
@@ -127,6 +134,7 @@ impl Predictor {
         // 서버는 입력이 끊긴 동안 다음 칸을 직전 입력으로 채우며 `ack`를 올립니다. 그 번호를 이어서 쓰면
         // 서버가 늦은 입력으로 버리고 예측한 이동도 되돌려지므로, 이미 쓰인 칸 다음 번호부터 붙입니다.
         if ack > self.next_seq {
+            self.skipped_slots = self.skipped_slots.saturating_add(ack - self.next_seq);
             self.next_seq = ack;
         }
         let Some(server_me) = server_me else {
@@ -289,6 +297,8 @@ mod tests {
         }
         pred.on_server_state(7, Some(&server), &world, &p, 1.0);
         assert_eq!(pred.pending_len(), 0);
+        assert_eq!(pred.take_skipped_slots(), 4);
+        assert_eq!(pred.take_skipped_slots(), 0);
         assert_eq!(pred.local_tick(right(), &world, &p, 120), Some(8));
     }
 

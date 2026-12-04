@@ -295,7 +295,7 @@ impl BalanceConfig {
             ));
         }
         c.f("client.rate_max_deviation", cl.rate_max_deviation, 0.0, 0.2);
-        if let Err(m) = self.check_message_limit(n.max_messages_per_second) {
+        if let Err(m) = self.check_message_limit(n) {
             c.0.push(m);
         }
         if c.0.is_empty() {
@@ -312,16 +312,19 @@ impl BalanceConfig {
 
     /// 이 설정의 정상 클라이언트가 초당 보내는 메시지 수: 틱마다 입력 하나(서버 틱 속도 보정으로 최대
     /// `rate_max_deviation`만큼 더), 지연 측정, 서버 Ping에 대한 Pong(메시지 수 제한은 제어 프레임도 셉니다).
-    pub fn normal_messages_per_second(&self) -> f64 {
+    /// `keepalive_interval`은 Ping을 실제로 보내는 서버의 값입니다.
+    pub fn normal_messages_per_second(&self, keepalive_interval: f64) -> f64 {
         f64::from(self.sim.tick_rate) * (1.0 + self.client.rate_max_deviation)
             + 1.0 / self.client.ping_interval
-            + 1.0 / self.net.keepalive_interval
+            + 1.0 / keepalive_interval
     }
 
-    /// 연결의 메시지 수 한도 `limit`가 이 설정의 정상 송신량을 넉넉히 받는지. 모자라면 모든 연결이 곧바로 끊깁니다.
-    /// 서버는 한도를 시작할 때 한 번만 읽으므로, 실행 중 다시 읽은 설정은 시작 때의 한도로 이 검사를 해야 합니다.
-    pub fn check_message_limit(&self, limit: u32) -> Result<(), String> {
-        let normal = self.normal_messages_per_second();
+    /// 실제로 쓰이는 연결 제한값 `running`(메시지 수 한도와 Ping 간격)이 이 설정의 정상 송신량을 넉넉히 받는지.
+    /// 모자라면 모든 연결이 곧 끊깁니다. 서버는 연결 제한값을 시작할 때 한 번만 읽으므로, 실행 중 다시 읽은 설정은
+    /// 그 파일의 `[net]`이 아니라 시작 때의 값으로 이 검사를 해야 합니다.
+    pub fn check_message_limit(&self, running: &NetSection) -> Result<(), String> {
+        let limit = running.max_messages_per_second;
+        let normal = self.normal_messages_per_second(running.keepalive_interval);
         let required = libm::ceil(normal * MESSAGE_RATE_MARGIN);
         if f64::from(limit) < required {
             Err(format!(
@@ -424,6 +427,18 @@ mod tests {
     }
 
     #[test]
+    fn message_limit_uses_the_running_keepalive() {
+        // 다시 읽은 파일의 Ping 간격(1초)이 아니라 서버가 실제로 쓰는 간격(0.1초)의 Pong까지 세어야 합니다.
+        let cfg = BalanceConfig::from_toml_str(REAL).unwrap();
+        let mut running = cfg.net.clone();
+        running.max_messages_per_second = 60;
+        running.keepalive_interval = 1.0;
+        assert!(cfg.check_message_limit(&running).is_ok());
+        running.keepalive_interval = 0.1;
+        assert!(cfg.check_message_limit(&running).is_err());
+    }
+
+    #[test]
     fn keepalive_must_fit_twice_in_idle_timeout() {
         let text = REAL.replace("keepalive_interval = 1.0", "keepalive_interval = 3.0");
         match BalanceConfig::from_toml_str(&text) {
@@ -435,6 +450,44 @@ mod tests {
             }
             other => panic!("교차 검사 오류가 나야 합니다: {other:?}"),
         }
+    }
+
+    /// 설정 파일의 항목 이름(`구역.이름`) 목록의 해시
+    fn schema_hash(text: &str) -> u64 {
+        fn collect(prefix: &str, table: &toml::Table, out: &mut Vec<String>) {
+            for (k, v) in table {
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                match v.as_table() {
+                    Some(t) => collect(&key, t, out),
+                    None => out.push(key),
+                }
+            }
+        }
+        let table: toml::Table = text.parse().unwrap();
+        let mut keys = Vec::new();
+        collect("", &table, &mut keys);
+        keys.sort();
+        let mut h = crate::hash::StateHasher::default();
+        for b in keys.join("\n").bytes() {
+            h.u64(u64::from(b));
+        }
+        h.finish()
+    }
+
+    #[test]
+    fn protocol_version_follows_config_schema() {
+        assert_eq!(
+            (
+                crate::protocol::PROTOCOL_VERSION,
+                format!("{:016x}", schema_hash(REAL))
+            ),
+            (4, "23ba488d6f4cad0e".to_string()),
+            "설정 항목이 바뀌었으면 protocol.rs의 PROTOCOL_VERSION을 올리고 이 시험의 두 값을 함께 고치세요"
+        );
     }
 
     #[test]

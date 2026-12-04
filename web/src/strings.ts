@@ -14,14 +14,14 @@ export const S = {
 
   joinError: {
     bad_room_code: '방 코드는 영문자와 숫자 1~12자입니다.',
-    bad_name: '이름은 앞뒤 공백을 뺀 1~16자입니다.',
+    bad_name: '이름은 앞뒤 공백을 뺀 1~16자이고, 보이지 않는 문자나 특수 공백은 쓸 수 없습니다.',
   } as Record<string, string>,
 
   reject: {
     protocol_mismatch: '서버와 이 페이지의 버전이 다릅니다. 새로고침해 주세요.',
     room_full: '방이 꽉 찼습니다.',
     bad_room_code: '방 코드는 영문자와 숫자 1~12자입니다.',
-    bad_name: '이름은 앞뒤 공백을 뺀 1~16자입니다.',
+    bad_name: '이름은 앞뒤 공백을 뺀 1~16자이고, 보이지 않는 문자나 특수 공백은 쓸 수 없습니다.',
     not_joined: '입장 메시지가 올바르지 않습니다.',
     server_error: '서버가 방을 만들지 못했습니다. 서버 로그를 확인해 주세요.',
   } as Record<string, string>,

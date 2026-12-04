@@ -11,7 +11,8 @@
       <form id="join-form" autocomplete="off">
         <h1 id="title"></h1>
         <label><span id="room-label"></span><input id="room" maxlength="12" required /></label>
-        <label><span id="name-label"></span><input id="name" maxlength="16" required /></label>
+        <!-- maxlength는 UTF-16 단위로 세므로, 16자(유니코드 스칼라 값) 이름이 이모지여도 막히지 않게 16 × 2로 둡니다. 실제 판정은 join_message가 합니다. -->
+        <label><span id="name-label"></span><input id="name" maxlength="32" required /></label>
         <button id="join-button" type="submit"></button>
         <p id="help"></p>
         <p id="join-error"></p>

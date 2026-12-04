@@ -8,6 +8,10 @@ use std::fmt;
 
 /// 살인마는 언제나 1명이라 시작 지점도 하나입니다.
 const KILLER_START_COUNT: usize = 1;
+/// 맵 한 변의 최소 칸 수: 가장자리 벽 두 줄 사이에 바닥이 한 칸은 있어야 합니다.
+const MIN_MAP_SIDE: usize = 3;
+/// 맵 한 변의 최대 칸 수. 좌표를 `i32`로 다루고 연결성 검사가 칸 수만큼 메모리를 쓰므로 둔 안전 상한입니다.
+const MAX_MAP_SIDE: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,15 +159,15 @@ impl Map {
                 ));
             }
         }
-        if width < 3 || rows.len() < 3 {
-            problems.push("맵은 가로세로 3칸 이상이어야 합니다".into());
+        if width < MIN_MAP_SIDE || rows.len() < MIN_MAP_SIDE {
+            problems.push(format!("맵은 가로세로 {MIN_MAP_SIDE}칸 이상이어야 합니다"));
         }
         if !problems.is_empty() {
             return Err(MapError { problems });
         }
-        if width > 1024 || rows.len() > 1024 {
+        if width > MAX_MAP_SIDE || rows.len() > MAX_MAP_SIDE {
             return Err(MapError {
-                problems: vec!["맵은 가로세로 1024칸 이하여야 합니다".into()],
+                problems: vec![format!("맵은 가로세로 {MAX_MAP_SIDE}칸 이하여야 합니다")],
             });
         }
 

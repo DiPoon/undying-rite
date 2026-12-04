@@ -66,6 +66,6 @@
 | 결정론 확인 | `cargo run -q -p tools -- determinism` 과 `node scripts/wasm-determinism.mjs 20261127 3000` 의 출력이 같아야 함 |
 | 브라우저 경로 연기 시험 | 서버를 띄운 뒤 `node scripts/wasm-smoke.mjs http://127.0.0.1:8080` (`check.sh`가 빈 포트로 자동 실행) |
 
-**지연 주입:** 브라우저 주소에 `?lag=150&jitter=30`을 붙이면 그 연결만 왕복 150ms ± 30ms가 됩니다(서버가 보내고 받는 쪽을 각각 절반씩 늦춤). `?room=ABC&name=가&join=1`을 함께 주면 입장 화면을 건너뜁니다. 주소에 지정하지 않은 연결 전체의 기본값은 서버 옵션 `--lag-ms`, `--jitter-ms`이고, 주소로는 이 값보다 작게 줄일 수 없습니다.
+**지연 주입:** 브라우저 주소에 `?lag=150&jitter=30`을 붙이면 그 연결만 왕복 150ms ± 30ms가 됩니다(서버가 보내고 받는 쪽을 각각 절반씩 늦춤. 흔들림은 왕복 지연 이하로 자름). `?room=ABC&name=가&join=1`을 함께 주면 입장 화면을 건너뜁니다. 주소에 지정하지 않은 연결 전체의 기본값은 서버 옵션 `--lag-ms`, `--jitter-ms`이고, 주소로는 이 값보다 작게 줄일 수 없습니다.
 
 **수치 바꾸기:** `config/balance.toml`을 고치면 다음에 새로 만들어지는 방부터 적용됩니다(서버 재시작 불필요). 값이 허용 범위를 벗어나면 방을 만들지 않고 서버 로그에 어느 값이 왜 틀렸는지 적습니다. 단, `[net]`의 연결 제한값(`max_message_bytes`, `max_messages_per_second`, `message_burst`, `send_queue_max`, `write_timeout`, `join_timeout`, `idle_timeout`, `keepalive_interval`, `room_idle_close`)은 방에 들어가기 전부터 쓰여서 서버를 띄울 때 한 번만 읽으므로, 바꾸려면 서버를 다시 띄워야 합니다.

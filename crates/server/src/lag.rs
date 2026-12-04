@@ -17,10 +17,13 @@ pub struct LagSpec {
 }
 
 impl LagSpec {
+    /// 흔들림은 왕복 지연 이하로 자릅니다. 더 크면 편도 지연이 0 아래로 내려가 잘리므로, 실제로 넣는 지연의 평균과
+    /// 폭이 "왕복 a ± b"라는 표시(환영 메시지로 알리는 값)와 달라집니다.
     pub fn new(rtt_ms: u32, jitter_ms: u32) -> Self {
+        let rtt_ms = rtt_ms.min(MAX_INJECTED_RTT_MS);
         LagSpec {
-            rtt_ms: rtt_ms.min(MAX_INJECTED_RTT_MS),
-            jitter_ms: jitter_ms.min(MAX_INJECTED_JITTER_MS),
+            rtt_ms,
+            jitter_ms: jitter_ms.min(MAX_INJECTED_JITTER_MS).min(rtt_ms),
         }
     }
 
@@ -119,6 +122,12 @@ mod tests {
             LagSpec::requested(server, Some(u32::MAX), None).rtt_ms,
             MAX_INJECTED_RTT_MS
         );
+        assert_eq!(
+            LagSpec::new(0, 100),
+            LagSpec::new(0, 0),
+            "흔들림은 왕복 이하"
+        );
+        assert_eq!(LagSpec::new(40, 100).jitter_ms, 40);
     }
 
     #[tokio::test(start_paused = true)]

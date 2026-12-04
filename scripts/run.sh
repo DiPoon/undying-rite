@@ -8,7 +8,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export PATH="$HOME/.cargo/bin:$PATH"
 
-if [ "${1:-}" != "--help" ] && [ "${1:-}" != "-h" ]; then
+# 도움말만 볼 때는 빌드를 건너뜁니다. 서버처럼 어느 자리의 --help도 알아봅니다.
+help=0
+for arg in "$@"; do
+  if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
+    help=1
+  fi
+done
+if [ "$help" = 0 ]; then
   bash scripts/build-web.sh
 fi
 cargo build -q -p server

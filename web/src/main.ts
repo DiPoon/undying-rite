@@ -120,6 +120,8 @@ async function play(room: string, name: string): Promise<void> {
     renderer.draw(rs);
     if (frameNo++ % 6 === 0) debugEl.textContent = debugText(rs.room, rs.debug);
 
+    // 입장이 거절되었거나 서버가 보낸 설정·맵을 읽지 못했으면 더 할 수 있는 것이 없습니다. 연결을 닫아 방 자리를 돌려줍니다.
+    if ((rs.status === 'rejected' || rs.status === 'error') && ws.readyState === WebSocket.OPEN) ws.close();
     if (rs.status === 'rejected') {
       const code = rs.reject?.code ?? '';
       showBanner(S.reject[code] ?? S.rejectUnknown);

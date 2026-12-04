@@ -160,7 +160,7 @@ impl Room {
         let net = self.setup.cfg.net.clone();
         let offset = |n: u64| Duration::from_secs_f64(n as f64 / tick_rate);
         let created = Instant::now();
-        let mut base = created;
+        let base = created;
         let mut scheduled: u64 = 0;
         crate::log!("[방 {}] 열림", self.code);
         loop {
@@ -181,8 +181,9 @@ impl Room {
                             for p in self.players.values_mut() {
                                 p.queue.skip_ticks(skipped, &qp);
                             }
-                            base = now;
-                            scheduled = 0;
+                            // 기준 시각은 그대로 두고 건너뛴 틱까지 센 것으로 칩니다. 기준을 지금으로 다시 잡으면 마지막 틱 경계와
+                            // 지금 사이의 몫(0~1틱)이 사라져 `tick + skipped`가 실제 시간보다 뒤처집니다.
+                            scheduled = behind;
                             break;
                         }
                         // 밀린 틱을 연달아 돌리는 동안에도 이미 도착한 입력을 먼저 대기열에 넣습니다. 그러지 않으면
@@ -489,6 +490,43 @@ mod tests {
         // 방금 넣은 플레이어를 내보내 방이 비었으므로 방은 닫힙니다.
         let closed = tokio::time::timeout(Duration::from_secs(1), h.tx.closed()).await;
         assert!(closed.is_ok(), "빈 방이 닫히지 않음");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn skipping_ticks_keeps_the_tick_phase() {
+        let setup = Arc::new(
+            Setup::load(
+                Path::new("../../config/balance.toml"),
+                Path::new("../../maps/test.txt"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(setup.cfg.sim.tick_rate, 30);
+        assert_eq!(setup.cfg.net.max_catchup_ticks, 5);
+        let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+        let h = spawn_room("T".into(), 1, setup, 1, rooms, Duration::from_secs(60));
+        // 방 태스크가 시작해 기준 시각을 잡게 합니다.
+        report(&h).await;
+        let ticks = |n: f64| Duration::from_secs_f64(n / 30.0);
+        // 시계를 옮긴 뒤 방 태스크가 타이머로 먼저 깨도록 몇 번 양보합니다. 바로 보고를 요청하면 방이 보고부터 처리할 수 있습니다.
+        let settle = || async {
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+        };
+        // 7.7틱 늦게 깨면 5틱을 돌리고 2틱을 건너뜁니다. 남은 0.7틱은 다음 틱까지의 몫으로 이어져야 합니다.
+        tokio::time::advance(ticks(7.7)).await;
+        settle().await;
+        let r = report(&h).await;
+        assert_eq!((r.ticks, r.skipped_ticks), (5, 2));
+        tokio::time::advance(ticks(0.4)).await;
+        settle().await;
+        let r = report(&h).await;
+        assert_eq!(
+            r.ticks + r.skipped_ticks,
+            8,
+            "8틱째 경계가 지났는데 돌지 않음"
+        );
     }
 
     #[tokio::test(start_paused = true)]

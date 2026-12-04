@@ -5,7 +5,7 @@ use crate::AppState;
 use crate::lag::{LagSpec, delay_line};
 use crate::room::{JoinReply, RoomHandle, RoomMsg, Rooms, spawn_room};
 use axum::extract::ws::{Message, WebSocket};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use shared::config::NetSection;
 use shared::protocol::{self, ClientMsg, PROTOCOL_VERSION, RejectReason, ServerMsg};
 use shared::sim::PlayerId;
@@ -26,6 +26,7 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
     // 제한 없이 프레임을 해석하게 하고 자동 Pong을 쓰게 합니다.
     let mut limit = MessageLimit::new(&net);
     let join_wait = Duration::from_secs_f64(net.join_timeout);
+    let write_timeout = Duration::from_secs_f64(net.write_timeout);
     let first = match timeout(join_wait, next_text(&mut stream, &mut limit)).await {
         Ok(Some(t)) => t,
         _ => return,
@@ -42,22 +43,23 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
                     RejectReason::ProtocolMismatch {
                         server: PROTOCOL_VERSION,
                     },
+                    write_timeout,
                 )
                 .await;
                 return;
             }
             let Some(room) = protocol::normalize_room_code(&room) else {
-                reject(&mut sink, RejectReason::BadRoomCode).await;
+                reject(&mut sink, RejectReason::BadRoomCode, write_timeout).await;
                 return;
             };
             let Some(name) = protocol::normalize_name(&name) else {
-                reject(&mut sink, RejectReason::BadName).await;
+                reject(&mut sink, RejectReason::BadName, write_timeout).await;
                 return;
             };
             (room, name)
         }
         _ => {
-            reject(&mut sink, RejectReason::NotJoined).await;
+            reject(&mut sink, RejectReason::NotJoined, write_timeout).await;
             return;
         }
     };
@@ -65,7 +67,6 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
     // 소켓이 막히면 지연선이 차고, 방의 try_send가 실패해서 방이 이 플레이어를 내보냅니다.
     let queue_max = net.send_queue_max as usize;
     let (out_tx, mut out_rx) = delay_line::<String>(lag, conn_id ^ 0x5eed_0001, queue_max);
-    let write_timeout = Duration::from_secs_f64(net.write_timeout);
     let keepalive_every = Duration::from_secs_f64(net.keepalive_interval);
     let mut writer = tokio::spawn(async move {
         // 받는 쪽 시간 제한(`idle_timeout`)으로 사라진 연결을 알아내려면 살아 있는 상대에게서는 무엇이든 와야 합니다.
@@ -93,6 +94,7 @@ pub async fn handle(socket: WebSocket, app: AppState, lag: LagSpec, conn_id: u64
         match join_room(&app, &room_code, &name, out_tx.clone(), lag, conn_id).await {
             Ok(v) => v,
             Err(reason) => {
+                crate::log!("[연결 {conn_id}] {name} → 방 {room_code} 입장 거절: {reason:?}");
                 // 소켓은 writer가 가지고 있으므로 거절 메시지도 같은 길로 보냅니다.
                 if let Ok(text) = protocol::encode(&ServerMsg::Rejected { reason }) {
                     let _ = out_tx.send(text).await;
@@ -242,6 +244,9 @@ async fn join_room(
             }
         }
     }
+    crate::log!(
+        "[연결 {conn_id}] 방 {code}: 입장을 {JOIN_ATTEMPTS}번 시도했지만 방이 닫히는 중이거나 응답하지 않아 모두 실패함"
+    );
     Err(RejectReason::ServerError)
 }
 
@@ -264,14 +269,20 @@ fn unpredictable_seed() -> u64 {
     h.finish()
 }
 
-async fn reject(
-    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    reason: RejectReason,
-) {
-    if let Ok(text) = protocol::encode(&ServerMsg::Rejected { reason }) {
-        let _ = sink.send(Message::Text(text.into())).await;
+/// 입장 전에 거절 이유를 보내고 닫습니다. 상대가 읽지 않아 송신 버퍼가 차 있으면 보내기도 닫기도 돌아오지 않으므로
+/// 시간 제한을 둡니다. 그러지 않으면 읽지 않는 클라이언트가 이 태스크와 소켓을 끝없이 붙잡아 둘 수 있습니다.
+async fn reject<S>(sink: &mut S, reason: RejectReason, write_timeout: Duration)
+where
+    S: Sink<Message> + Unpin,
+{
+    if let Ok(text) = protocol::encode(&ServerMsg::Rejected { reason })
+        && timeout(write_timeout, sink.send(Message::Text(text.into())))
+            .await
+            .is_err()
+    {
+        return;
     }
-    let _ = sink.close().await;
+    let _ = timeout(write_timeout, sink.close()).await;
 }
 
 /// 연결 하나의 메시지 수 제한 (토큰 버킷). 제어 프레임(Ping/Pong)도 서버가 받아 처리하는 것이므로 같이 셉니다.
@@ -347,8 +358,10 @@ mod tests {
     use super::*;
     use crate::{Inner, ServerOptions, Setup};
     use std::collections::HashMap;
+    use std::pin::Pin;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU64;
+    use std::task::{Context, Poll};
 
     fn app() -> AppState {
         let opts = ServerOptions {
@@ -365,6 +378,36 @@ mod tests {
             opts,
             next_id: AtomicU64::new(1),
         }))
+    }
+
+    /// 송신 버퍼가 찬 소켓처럼 영영 쓸 수 있게 되지 않는 쪽
+    struct StuckSink;
+
+    impl Sink<Message> for StuckSink {
+        type Error = std::convert::Infallible;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reject_gives_up_on_a_stuck_socket() {
+        let mut sink = StuckSink;
+        let done = timeout(
+            Duration::from_secs(60),
+            reject(&mut sink, RejectReason::NotJoined, Duration::from_secs(5)),
+        )
+        .await;
+        assert!(done.is_ok(), "막힌 소켓에서 거절이 끝나지 않음");
     }
 
     #[tokio::test]
