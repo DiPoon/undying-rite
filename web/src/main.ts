@@ -67,6 +67,7 @@ async function play(room: string, name: string): Promise<void> {
   } catch (e) {
     const code = e instanceof Error ? e.message : String(e);
     el('join-error').textContent = S.joinError[code] ?? code;
+    client.free();
     return;
   }
   el('join').hidden = true;
@@ -81,6 +82,7 @@ async function play(room: string, name: string): Promise<void> {
     el('game').hidden = true;
     el('join').hidden = false;
     el('join-error').textContent = `${S.rendererFailed} ${String(e)}`;
+    client.free();
     return;
   }
   const input = new Input(renderer.canvas);

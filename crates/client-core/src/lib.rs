@@ -32,6 +32,40 @@ fn snapshot_capacity(cfg: &BalanceConfig) -> usize {
     let seconds = max_playback_behind_s(cfg) + SNAPSHOT_MARGIN_S;
     libm::ceil(seconds * f64::from(cfg.sim.tick_rate)) as usize
 }
+/// 밀린 틱을 한 번에 진행할 때 만들 입력. 앞의 `replay`개는 직전 입력, 뒤의 `fresh`개는 지금 키이고,
+/// `discard`이면 남은 밀린 시간은 버립니다.
+#[derive(Debug, PartialEq, Eq)]
+struct CatchUp {
+    replay: u32,
+    fresh: u32,
+    discard: bool,
+}
+
+/// `due`틱이 밀렸을 때 만들 입력을 정합니다. 서버는 대기열이 비면 다음 칸을 직전 입력으로 `max_substitute`칸까지
+/// 채우고(이미 번호를 건너뛴 `skipped`칸 포함), 그보다 길면 멈춤 입력을 적용하며 버퍼(`buffer`칸)를 다시 채운 뒤
+/// 그보다 앞쪽 입력은 버립니다.
+/// - 직전 입력은 서버가 채웠거나 곧 채울 칸 수까지만 씁니다. 그보다 많이 쓰면 이미 뗀 키로 움직입니다.
+/// - 서버가 다시 채우는 중이면 버퍼를 채울 만큼만 지금 키로 만들고 나머지 시간은 버립니다. 더 만들면 서버가 버릴 입력을
+///   예측에 쓰게 됩니다.
+/// - 짧게 밀렸을 때는 키가 마지막 틱에 바뀐 것으로 봅니다. 흔들림으로 서버가 대신 채운 칸과 맞추기 위해서입니다.
+fn catch_up(due: u32, skipped: u32, buffer: u32, max_substitute: u32, max_ticks: u32) -> CatchUp {
+    let buffer = buffer.max(1);
+    let can_substitute = max_substitute.saturating_sub(skipped);
+    let (replay, fresh, discard) = if due.saturating_sub(buffer) > can_substitute {
+        (can_substitute, buffer, true)
+    } else {
+        let replay = due.saturating_sub(1).min(can_substitute);
+        (replay, due - replay, false)
+    };
+    let replay = replay.min(max_ticks);
+    let fresh = fresh.min(max_ticks - replay);
+    CatchUp {
+        replay,
+        fresh,
+        discard: discard || replay + fresh < due,
+    }
+}
+
 /// 그릴 상태를 JSON으로 만들지 못했을 때의 마지막 대체값. `RenderState`의 모든 필드를 갖춥니다.
 const FALLBACK_RENDER_JSON: &str = r#"{"status":"error","reject":null,"error":"render_json 실패","map_rev":0,"room":null,"camera":null,"characters":[],"debug":{"rtt_ms":null,"server_tick":null,"render_delay_ms":null,"pending_inputs":0,"seq":0,"ack":0,"last_error_cm":0.0,"recent_max_error_cm":0.0,"visual_offset_cm":0.0,"snaps":0,"interp_starved_pct":0.0,"recent_starved_pct":0.0,"arrival_spread_ms":0.0,"interp_margin_ms":null,"server_tick_rate":0.0,"injected_lag_ms":0,"injected_jitter_ms":0,"fps":0.0}}"#;
 /// 최근 보간 멈춤 비율을 내는 이동 평균의 시간 상수
@@ -73,6 +107,8 @@ struct Session {
     last_state_tick: Option<u64>,
     last_ack: u32,
     last_input: CharacterInput,
+    /// 마지막으로 그린 화면의 카메라와 그 화면에 그린 자기 위치. 사용자는 이 화면을 보고 포인터를 놓았습니다.
+    drawn: Option<(Camera, Vec2)>,
     recent_errors: VecDeque<(f64, f64)>,
     last_server_pos: Option<Vec2>,
     server_distance_m: f64,
@@ -291,6 +327,7 @@ impl Client {
             last_state_tick: None,
             last_ack: 0,
             last_input: CharacterInput::default(),
+            drawn: None,
             recent_errors: VecDeque::new(),
             last_server_pos: None,
             server_distance_m: 0.0,
@@ -500,21 +537,20 @@ impl Session {
             // 명목 틱레이트가 아니라 서버 틱이 이 시계로 실제로 가는 속도로 진행합니다.
             self.accum_ticks += dt * self.ticks_per_ms();
             self.accum_ticks = (self.accum_ticks - f64::from(skipped)).max(0.0);
-            let max_ticks = self.cfg.client.max_catchup_ticks;
             let due = libm::floor(self.accum_ticks) as u32;
-            let mut ticks = 0;
-            while self.accum_ticks >= 1.0 {
-                if ticks >= max_ticks {
-                    self.accum_ticks = 0.0;
-                    break;
-                }
-                // 프레임이 밀려 여러 틱을 한꺼번에 돌릴 때는 키가 언제 바뀌었는지 모르므로 마지막 틱에 바뀐 것으로 봅니다.
-                // 서버도 늦은 칸을 직전 입력으로 채우므로, 이렇게 해야 밀린 동안의 예측이 서버와 같습니다.
-                let last_of_batch = ticks + 1 >= due.min(max_ticks);
-                let input = if last_of_batch {
-                    self.input_from(controls, viewport)
-                } else {
+            let plan = catch_up(
+                due,
+                skipped,
+                self.cfg.net.input_buffer_target,
+                self.cfg.net.input_max_substitute,
+                self.cfg.client.max_catchup_ticks,
+            );
+            let now_input = self.input_from(controls, viewport);
+            for i in 0..plan.replay + plan.fresh {
+                let input = if i < plan.replay {
                     self.last_input
+                } else {
+                    now_input
                 };
                 self.last_input = input;
                 let world = World { map: &self.map };
@@ -526,9 +562,12 @@ impl Session {
                 {
                     outbox.push(m);
                 }
-                self.accum_ticks -= 1.0;
-                ticks += 1;
             }
+            self.accum_ticks = if plan.discard {
+                0.0
+            } else {
+                self.accum_ticks - f64::from(due)
+            };
         } else {
             self.accum_ticks = 0.0;
         }
@@ -559,21 +598,24 @@ impl Session {
     fn input_from(&self, c: Controls, viewport: (f64, f64)) -> CharacterInput {
         let move_x = i8::from(c.right) - i8::from(c.left);
         let move_y = i8::from(c.down) - i8::from(c.up);
-        let alpha = self.accum_ticks;
-        let aim = match (self.predictor.render_pose(alpha), c.pointer_px) {
-            (Some((pos, facing)), Some((px, py))) => match self.camera(viewport, pos) {
-                Some(cam) => {
-                    let d = cam.screen_to_world(px, py) - pos;
-                    if d == Vec2::ZERO {
-                        facing
-                    } else {
-                        libm::atan2(d.y, d.x)
-                    }
+        let pose = self.predictor.render_pose(self.accum_ticks);
+        // 포인터는 마지막으로 그린 화면 위의 위치이므로, 그 화면의 카메라와 그 화면에 그린 자기 위치로 방향을 구합니다.
+        // 아직 그린 적이 없으면(화면 없는 클라이언트) 지금 예측 위치로 셉니다.
+        let view = self.drawn.or_else(|| {
+            let (pos, _) = pose?;
+            Some((self.camera(viewport, pos)?, pos))
+        });
+        let aim = match (pose, view, c.pointer_px) {
+            (Some((_, facing)), Some((cam, pos)), Some((px, py))) => {
+                let d = cam.screen_to_world(px, py) - pos;
+                if d == Vec2::ZERO {
+                    facing
+                } else {
+                    libm::atan2(d.y, d.x)
                 }
-                None => facing,
-            },
-            (Some((_, facing)), None) => facing,
-            (None, _) => 0.0,
+            }
+            (Some((_, facing)), _, _) => facing,
+            (None, _, _) => 0.0,
         };
         CharacterInput {
             move_x,
@@ -593,6 +635,7 @@ impl Session {
             |(p, _)| p,
         );
         let camera = self.camera(viewport, center);
+        self.drawn = camera.zip(me.map(|(pos, _)| pos));
         let radius = self.params.radius;
         let name_of = |id: PlayerId, roster: &BTreeMap<PlayerId, String>| {
             roster.get(&id).cloned().unwrap_or_default()
@@ -782,6 +825,77 @@ mod tests {
         // 남은 시간은 3.3틱에 지난 프레임의 자투리(1틱 미만)를 더한 만큼입니다. 고치기 전에는 6~7개를 보냈습니다.
         let n = inputs(c.update(now));
         assert!((3..=4).contains(&n), "보낸 입력 {n}개");
+    }
+
+    #[test]
+    fn catch_up_replays_only_what_the_server_can_fill() {
+        let plan = |due, skipped| catch_up(due, skipped, 3, 4, 8);
+        let c = |replay, fresh, discard| CatchUp {
+            replay,
+            fresh,
+            discard,
+        };
+        assert_eq!(plan(0, 0), c(0, 0, false));
+        assert_eq!(plan(1, 0), c(0, 1, false));
+        assert_eq!(
+            plan(3, 0),
+            c(2, 1, false),
+            "짧게 밀리면 마지막 틱만 지금 키"
+        );
+        assert_eq!(
+            plan(7, 0),
+            c(4, 3, false),
+            "버퍼 3 + 대신 채우기 4까지는 버리지 않음"
+        );
+        assert_eq!(plan(18, 0), c(4, 3, true), "서버가 다시 채우는 중");
+        assert_eq!(plan(14, 4), c(0, 3, true), "이미 4칸을 건너뜀");
+        assert_eq!(
+            catch_up(7, 0, 3, 4, 5),
+            c(4, 1, true),
+            "한 번에 만드는 수의 상한"
+        );
+        assert_eq!(
+            catch_up(2, 0, 0, 4, 8),
+            c(1, 1, false),
+            "버퍼 0이어도 지금 키 한 틱"
+        );
+    }
+
+    /// 오른쪽을 누른 채 달리다가 `gap_ms` 동안 프레임이 멈추고, 그사이 키를 뗍니다(탭을 숨기면 브라우저가 키를 모두 뗌).
+    /// 돌아와 처음 보내는 입력들의 `move_x`를 돌려줍니다.
+    fn inputs_after_gap(gap_ms: f64, state_first_ack: Option<u32>) -> Vec<i8> {
+        let mut c = joined_client();
+        c.set_keys(false, false, false, true);
+        let mut now = 0.0;
+        let mut sent = 0;
+        for _ in 0..30 {
+            now += 1000.0 / 30.0;
+            sent += c
+                .update(now)
+                .iter()
+                .filter(|m| m.contains(r#""type":"input""#))
+                .count();
+        }
+        c.set_keys(false, false, false, false);
+        if let Some(extra) = state_first_ack {
+            c.on_message(&state_with_me(30, sent as u32 + extra), now + gap_ms - 10.0)
+                .unwrap();
+        }
+        now += gap_ms;
+        c.update(now)
+            .iter()
+            .filter(|m| m.contains(r#""type":"input""#))
+            .map(|m| if m.contains(r#""move_x":1"#) { 1 } else { 0 })
+            .collect()
+    }
+
+    #[test]
+    fn long_gap_does_not_replay_released_keys() {
+        // 600ms(18틱): 서버는 버퍼 3칸과 직전 입력 4칸을 쓰고 멈춤 입력으로 다시 채우는 중입니다.
+        // 숨겨진 동안 받은 상태로 4칸을 건너뛰었으면 버퍼를 채울 3개만 지금 키(뗌)로 만듭니다.
+        assert_eq!(inputs_after_gap(600.0, Some(4)), vec![0, 0, 0]);
+        // 상태보다 프레임이 먼저면 서버가 직전 입력으로 채운 4칸은 같은 입력으로, 그 뒤 3개는 지금 키로 만듭니다.
+        assert_eq!(inputs_after_gap(600.0, None), vec![1, 1, 1, 1, 0, 0, 0]);
     }
 
     #[test]

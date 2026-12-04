@@ -490,6 +490,12 @@ mod tests {
         );
     }
 
+    /// Windows 쪽 편집기 가운데는 UTF-8 파일 맨 앞에 BOM을 붙이는 것이 있습니다. toml이 받아 주는지 확인해 둡니다.
+    #[test]
+    fn leading_bom_is_ignored() {
+        assert!(BalanceConfig::from_toml_str(&format!("\u{feff}{REAL}")).is_ok());
+    }
+
     #[test]
     fn huge_values_are_errors_not_panics() {
         let text = REAL

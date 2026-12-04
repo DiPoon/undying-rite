@@ -48,13 +48,23 @@ export class Renderer {
 
   static async create(parent: HTMLElement, labelRoot: HTMLElement): Promise<Renderer> {
     const app = new Application();
-    await app.init({
-      resizeTo: parent,
-      background: BACKGROUND,
-      antialias: true,
-      autoDensity: true,
-      resolution: window.devicePixelRatio || 1,
-    });
+    try {
+      await app.init({
+        resizeTo: parent,
+        background: BACKGROUND,
+        antialias: true,
+        autoDensity: true,
+        resolution: window.devicePixelRatio || 1,
+      });
+    } catch (e) {
+      // 반쯤 초기화된 렌더러를 남기지 않습니다. 초기화에 실패한 뒤의 정리도 실패할 수 있어 그 오류는 버립니다.
+      try {
+        app.destroy();
+      } catch {
+        // 버림
+      }
+      throw e;
+    }
     parent.appendChild(app.canvas);
     return new Renderer(app, labelRoot);
   }

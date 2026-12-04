@@ -20,7 +20,6 @@ use tokio::time::{Instant, sleep_until};
 
 pub type Rooms = Arc<Mutex<HashMap<String, RoomHandle>>>;
 
-/// 방이 받는 메시지
 pub enum RoomMsg {
     Join {
         name: String,
@@ -52,6 +51,8 @@ pub enum JoinReply {
     Full,
     /// 방이 닫히는 중이라 새 방을 만들어 다시 들어가야 합니다
     Closing,
+    /// 캐릭터를 놓지 못함(시작 지점 없음 등). 정원과 상관없는 서버 쪽 문제입니다
+    CannotPlace,
     /// 환영 메시지를 보내지 못해 바로 내보냄. 그 연결의 송신 쪽이 이미 막히거나 닫힌 것이라 다시 시도하지 않습니다
     SendFailed,
 }
@@ -254,8 +255,10 @@ impl Room {
             return JoinReply::Full;
         }
         let id = PlayerId(self.next_player);
-        if add_character(&mut self.state, &self.setup.cfg, &self.setup.map, id).is_err() {
-            return JoinReply::Full;
+        if let Err(e) = add_character(&mut self.state, &self.setup.cfg, &self.setup.map, id) {
+            // 정원은 위에서 확인했으므로 여기서 실패하면 설정이나 맵의 문제입니다. "방이 꽉 찼습니다"로 가리지 않습니다.
+            crate::log!("[방 {}] {name}을(를) 놓지 못했습니다: {e:?}", self.code);
+            return JoinReply::CannotPlace;
         }
         self.next_player += 1;
         let welcome = ServerMsg::Welcome {

@@ -13,6 +13,11 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
 const CONFIG: &str = "../../config/balance.toml";
+/// 아래 두 시험은 실제 시간으로 잽니다. 서버 틱이나 읽기가 몇 초씩 밀려도 판정이 바뀌지 않게 여유를 크게 둡니다.
+const IDLE_TIMEOUT: &str = "3.0";
+const KEEPALIVE: &str = "0.5";
+const CPU_NOTE: &str =
+    " (WSL CPU 상한이 걸려 있으면 시간이 밀려 실패할 수 있습니다. `wsl-cap`으로 확인하세요)";
 const MAP: &str = "../../maps/test.txt";
 
 /// 저장소 설정에서 `[net]`의 줄 몇 개만 바꾼 설정 파일을 임시 디렉터리에 만듭니다.
@@ -120,16 +125,19 @@ async fn pings_before_join_count_toward_the_message_limit() {
 async fn silent_connection_leaves_the_room_after_idle_timeout() {
     let config = config_with(
         "silent",
-        &[("idle_timeout", "1.0"), ("keepalive_interval", "0.25")],
+        &[
+            ("idle_timeout", IDLE_TIMEOUT),
+            ("keepalive_interval", KEEPALIVE),
+        ],
     );
     let handle = start(&config).await;
     let ws = join(&handle, "SILENT").await;
     assert_eq!(players_in(&handle, "SILENT").await, 1);
-    tokio::time::sleep(Duration::from_secs_f64(2.0)).await;
+    tokio::time::sleep(Duration::from_secs_f64(5.0)).await;
     assert_eq!(
         players_in(&handle, "SILENT").await,
         0,
-        "아무것도 오지 않는 연결이 방에 남아 있음"
+        "아무것도 오지 않는 연결이 방에 남아 있음{CPU_NOTE}"
     );
     drop(ws);
     let _ = std::fs::remove_file(config);
@@ -140,11 +148,14 @@ async fn silent_connection_leaves_the_room_after_idle_timeout() {
 async fn connection_that_only_answers_pings_stays() {
     let config = config_with(
         "reader",
-        &[("idle_timeout", "1.0"), ("keepalive_interval", "0.25")],
+        &[
+            ("idle_timeout", IDLE_TIMEOUT),
+            ("keepalive_interval", KEEPALIVE),
+        ],
     );
     let handle = start(&config).await;
     let mut ws = join(&handle, "READER").await;
-    let read = tokio::time::timeout(Duration::from_secs_f64(2.0), async {
+    let read = tokio::time::timeout(Duration::from_secs_f64(6.0), async {
         while let Some(m) = ws.next().await {
             if matches!(m, Ok(Message::Close(_)) | Err(_)) {
                 return;
@@ -152,7 +163,7 @@ async fn connection_that_only_answers_pings_stays() {
         }
     })
     .await;
-    assert!(read.is_err(), "읽기만 하는 연결이 끊김");
+    assert!(read.is_err(), "읽기만 하는 연결이 끊김{CPU_NOTE}");
     assert_eq!(players_in(&handle, "READER").await, 1);
     let _ = std::fs::remove_file(config);
 }

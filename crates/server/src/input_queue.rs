@@ -222,11 +222,15 @@ impl InputQueue {
             } else if self.substitutes < p.max_substitute {
                 // 다음 칸을 직전 입력으로 채웁니다. 이 칸도 실제 시간 한 틱을 쓴 것이므로 여유분을 씁니다.
                 self.stats.starved_ticks += 1;
+                // 한 번 굶주린 구간(입력을 다시 쓸 때까지)에서는 한 칸만 늘립니다. 늘리는 틱은 칸을 쓰지 않아 대신 쓰기 수에
+                // 잡히지 않으므로, 대신 쓸 때마다 늘릴 준비를 하면 대기열이 빈 동안 "대신 쓰기 → 늘리기"가 번갈아 일어나
+                // 짧은 멈춤 한 번에 상한까지 늘어납니다. 이미 상한까지 늘렸으면 표시하지 않습니다.
+                if self.substitutes == 0 {
+                    self.grow_pending = self.extra < p.buffer_grow_max;
+                }
                 self.substitutes += 1;
                 self.ack = self.ack.wrapping_add(1);
                 self.credit -= CREDIT_UNIT;
-                // 이미 상한까지 늘렸으면 더 늘릴 수 없으므로 표시하지 않습니다.
-                self.grow_pending = self.extra < p.buffer_grow_max;
                 self.quiet_since = self.ticks;
                 out.push(self.last_input);
             } else {
@@ -366,6 +370,21 @@ mod tests {
         assert_eq!(q.take_for_tick(&p, |_| true), vec![input(0)]);
         assert_eq!(q.ack(), 4, "칸을 쓰지 않음");
         assert_eq!(q.stats.grows, 1);
+        assert_eq!(q.stats.extra_buffer, 1);
+    }
+
+    #[test]
+    fn one_starvation_grows_the_buffer_only_once() {
+        let p = params();
+        assert!(p.buffer_grow_max >= 2);
+        let mut q = InputQueue::default();
+        q.push(1, input(0), &p);
+        q.push(2, input(0), &p);
+        // 멈춰 서 있는 플레이어의 입력이 버퍼를 다 쓴 뒤 한동안 오지 않습니다.
+        for _ in 0..12 {
+            q.take_for_tick(&p, |_| true);
+        }
+        assert_eq!(q.stats.grows, 1, "{:?}", q.stats);
         assert_eq!(q.stats.extra_buffer, 1);
     }
 

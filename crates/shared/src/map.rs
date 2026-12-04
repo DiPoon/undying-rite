@@ -123,6 +123,8 @@ fn at(x: i32, y: i32) -> String {
 
 impl Map {
     pub fn parse(text: &str, cfg: &BalanceConfig) -> Result<Map, MapError> {
+        // Windows 쪽 편집기 가운데는 UTF-8 파일 맨 앞에 BOM을 붙이는 것이 있습니다. 그대로 두면 첫 칸의 글자가 됩니다.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut problems = Vec::new();
         let mut rows: Vec<Vec<Tile>> = Vec::new();
         let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
@@ -419,6 +421,10 @@ mod tests {
         let cfg = cfg_with_counts(1, 1, 1);
         let text = ALL_TILES.replace('\n', "\r\n") + "\r\n\r\n";
         assert!(Map::parse(&text, &cfg).is_ok());
+        assert!(
+            Map::parse(&format!("\u{feff}{text}"), &cfg).is_ok(),
+            "맨 앞의 BOM"
+        );
     }
 
     #[test]

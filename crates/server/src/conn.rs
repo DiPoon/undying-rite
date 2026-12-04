@@ -235,7 +235,9 @@ async fn join_room(
         match reply_rx.await {
             Ok(JoinReply::Accepted(id)) => return Ok((handle, id)),
             Ok(JoinReply::Full) => return Err(RejectReason::RoomFull),
-            Ok(JoinReply::SendFailed) => return Err(RejectReason::ServerError),
+            Ok(JoinReply::SendFailed | JoinReply::CannotPlace) => {
+                return Err(RejectReason::ServerError);
+            }
             // 닫히는 방은 `close()`에서 맵에서 스스로 빠지므로 다시 찾으면 새 방을 만듭니다.
             Ok(JoinReply::Closing) => continue,
             Err(_) => {
