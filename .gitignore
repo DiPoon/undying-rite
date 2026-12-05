@@ -1,0 +1,10 @@
+# 빌드 산출물 (target은 WSL 홈을 가리키는 심볼릭 링크)
+/target
+node_modules/
+/var/
+/web/dist/
+/web/src/wasm/
+*.log
+# Claude Code의 작업 트리와 개인 설정 (공유할 설정은 .claude/settings.json에 둡니다)
+/.claude/worktrees/
+/.claude/settings.local.json
