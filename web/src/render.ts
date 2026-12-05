@@ -60,9 +60,7 @@ export class Renderer {
       // 반쯤 초기화된 렌더러를 남기지 않습니다. 초기화에 실패한 뒤의 정리도 실패할 수 있어 그 오류는 버립니다.
       try {
         app.destroy();
-      } catch {
-        // 버림
-      }
+      } catch {}
       throw e;
     }
     parent.appendChild(app.canvas);

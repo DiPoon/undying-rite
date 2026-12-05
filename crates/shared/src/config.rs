@@ -85,6 +85,7 @@ pub struct NetSection {
     pub join_timeout: f64,
     pub idle_timeout: f64,
     pub keepalive_interval: f64,
+    pub max_rooms: u32,
     pub room_idle_close: f64,
 }
 
@@ -238,6 +239,7 @@ impl BalanceConfig {
                 n.keepalive_interval, n.idle_timeout
             ));
         }
+        c.u("net.max_rooms", n.max_rooms, 1, 10_000);
         c.f("net.room_idle_close", n.room_idle_close, 0.5, 600.0);
         let cl = &self.client;
         c.f("client.interp_delay", cl.interp_delay, 0.0, 2.0);
@@ -485,7 +487,7 @@ mod tests {
                 crate::protocol::PROTOCOL_VERSION,
                 format!("{:016x}", schema_hash(REAL))
             ),
-            (4, "23ba488d6f4cad0e".to_string()),
+            (5, "51471a2adac55f72".to_string()),
             "설정 항목이 바뀌었으면 protocol.rs의 PROTOCOL_VERSION을 올리고 이 시험의 두 값을 함께 고치세요"
         );
     }

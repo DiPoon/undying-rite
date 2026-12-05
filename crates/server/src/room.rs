@@ -103,6 +103,8 @@ struct Room {
     had_players: bool,
     rooms: Rooms,
     last_tick_start: Option<Instant>,
+    /// 틱 0의 시각. 틱 n은 이 시각에서 n틱 뒤에 돌도록 잡혀 있으므로, 여기서 지난 시간이 서버 시간축(`tick + skipped`)입니다.
+    tick_base: Instant,
     durations: Samples,
     intervals: Samples,
     catchup_ticks: u64,
@@ -146,6 +148,7 @@ pub fn spawn_room(
         had_players: false,
         rooms,
         last_tick_start: None,
+        tick_base: Instant::now(),
         durations: Samples::default(),
         intervals: Samples::default(),
         catchup_ticks: 0,
@@ -161,6 +164,7 @@ impl Room {
         let net = self.setup.cfg.net.clone();
         let offset = |n: u64| Duration::from_secs_f64(n as f64 / tick_rate);
         let created = Instant::now();
+        self.tick_base = created;
         let base = created;
         let mut scheduled: u64 = 0;
         crate::log!("[방 {}] 열림", self.code);
@@ -234,12 +238,12 @@ impl Room {
                 player,
                 client_time,
             } => {
-                let since = self.last_tick_start.map_or(0.0, |t| {
-                    t.elapsed().as_secs_f64() * f64::from(self.params.tick_rate)
-                });
+                // 마지막으로 돈 틱에서 센 값이 아니라 기준 시각에서 센 값을 보냅니다. 방이 밀려 따라잡는 중에도
+                // 실제 시간을 따라가는 서버 시간축이어야 클라이언트의 서버 시각 추정이 틀어지지 않습니다.
                 let msg = ServerMsg::Pong {
                     client_time,
-                    server_tick: (self.state.tick + self.skipped_ticks) as f64 + since.min(1.0),
+                    server_tick: self.tick_base.elapsed().as_secs_f64()
+                        * f64::from(self.params.tick_rate),
                 };
                 self.send_or_drop(player, &msg);
             }
@@ -290,6 +294,10 @@ impl Room {
             self.players.len()
         );
         self.broadcast_roster();
+        // 명단을 보내다가 이 플레이어의 송신이 막혀 내보냈을 수도 있습니다.
+        if !self.players.contains_key(&id) {
+            return JoinReply::SendFailed;
+        }
         JoinReply::Accepted(id)
     }
 
@@ -493,6 +501,74 @@ mod tests {
         // 방금 넣은 플레이어를 내보내 방이 비었으므로 방은 닫힙니다.
         let closed = tokio::time::timeout(Duration::from_secs(1), h.tx.closed()).await;
         assert!(closed.is_ok(), "빈 방이 닫히지 않음");
+    }
+
+    #[tokio::test]
+    async fn join_fails_when_roster_cannot_be_sent() {
+        let setup = Arc::new(
+            Setup::load(
+                Path::new("../../config/balance.toml"),
+                Path::new("../../maps/test.txt"),
+            )
+            .unwrap(),
+        );
+        let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+        let h = spawn_room("T".into(), 1, setup, 1, rooms, Duration::from_secs(60));
+        // 환영 메시지 한 개만 들어가고 명단은 들어가지 못하는 송신 쪽
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        h.tx.send(RoomMsg::Join {
+            name: "가".into(),
+            out: out_tx,
+            lag: LagSpec::default(),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        assert!(matches!(reply_rx.await.unwrap(), JoinReply::SendFailed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pong_reports_real_server_time_while_catching_up() {
+        let setup = Arc::new(
+            Setup::load(
+                Path::new("../../config/balance.toml"),
+                Path::new("../../maps/test.txt"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(setup.cfg.sim.tick_rate, 30);
+        let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+        let h = spawn_room("T".into(), 1, setup, 1, rooms, Duration::from_secs(60));
+        let (out_tx, mut out_rx) = mpsc::channel(4096);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        h.tx.send(RoomMsg::Join {
+            name: "가".into(),
+            out: out_tx,
+            lag: LagSpec::default(),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        let JoinReply::Accepted(player) = reply_rx.await.unwrap() else {
+            panic!("입장 실패");
+        };
+        // 방 태스크가 돌지 못하는 동안 지연 측정 메시지가 도착하고, 방은 5.5틱 늦게 깹니다.
+        h.tx.try_send(RoomMsg::Ping {
+            player,
+            client_time: 1.0,
+        })
+        .unwrap();
+        tokio::time::advance(Duration::from_secs_f64(5.5 / 30.0)).await;
+        report(&h).await;
+        let mut pong = None;
+        while let Ok(m) = out_rx.try_recv() {
+            if let Ok(ServerMsg::Pong { server_tick, .. }) = protocol::decode_server(&m) {
+                pong = Some(server_tick);
+            }
+        }
+        let t = pong.expect("지연 측정 응답이 없음");
+        assert!((t - 5.5).abs() < 0.01, "응답한 서버 시각 {t}틱");
     }
 
     #[tokio::test(start_paused = true)]

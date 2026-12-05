@@ -17,7 +17,6 @@ pub struct PredictionStats {
     pub samples: u64,
     pub max_error_m: f64,
     pub sum_error_m: f64,
-    /// 1cm를 넘은 횟수
     pub over_1cm: u64,
     /// 오차 분포: [0], (0,0.1mm], (0.1mm,1mm], (1mm,1cm], (1cm,10cm], (10cm,1m], 1m 초과
     pub histogram: [u64; 7],

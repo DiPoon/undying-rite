@@ -206,6 +206,13 @@ async fn join_room(
                 match rooms.get(code) {
                     Some(h) => h.clone(),
                     None => {
+                        if rooms.len() >= app.net().max_rooms as usize {
+                            crate::log!(
+                                "[연결 {conn_id}] 방 {code}를 만들지 않음: 이미 방이 {}개 (net.max_rooms)",
+                                rooms.len()
+                            );
+                            return Err(RejectReason::ServerError);
+                        }
                         let id = app.next_id();
                         let idle_close = Duration::from_secs_f64(app.net().room_idle_close);
                         let seed = unpredictable_seed();
@@ -366,6 +373,10 @@ mod tests {
     use std::task::{Context, Poll};
 
     fn app() -> AppState {
+        app_with(|_| {})
+    }
+
+    fn app_with(change: impl FnOnce(&mut shared::config::NetSection)) -> AppState {
         let opts = ServerOptions {
             bind: ([127, 0, 0, 1], 0).into(),
             static_dir: None,
@@ -374,9 +385,11 @@ mod tests {
             default_lag: LagSpec::default(),
         };
         let setup = Setup::load(&opts.config_path, &opts.map_path).unwrap();
+        let mut net = setup.cfg.net.clone();
+        change(&mut net);
         AppState(Arc::new(Inner {
             rooms: Arc::new(Mutex::new(HashMap::new())),
-            net: setup.cfg.net.clone(),
+            net,
             opts,
             next_id: AtomicU64::new(1),
         }))
@@ -410,6 +423,25 @@ mod tests {
         )
         .await;
         assert!(done.is_ok(), "막힌 소켓에서 거절이 끝나지 않음");
+    }
+
+    #[tokio::test]
+    async fn new_rooms_stop_at_max_rooms() {
+        let app = app_with(|n| n.max_rooms = 1);
+        let join = |code: &'static str| {
+            let app = app.clone();
+            async move {
+                let (out_tx, out_rx) = mpsc::channel(16);
+                let r = join_room(&app, code, "가", out_tx, LagSpec::default(), 1).await;
+                (r.map(|_| ()), out_rx)
+            }
+        };
+        let (a, _keep_a) = join("A").await;
+        assert_eq!(a, Ok(()));
+        let (b, _) = join("B").await;
+        assert_eq!(b, Err(RejectReason::ServerError), "방이 이미 1개");
+        let (a2, _keep_a2) = join("A").await;
+        assert_eq!(a2, Ok(()), "있는 방에는 들어감");
     }
 
     #[tokio::test]

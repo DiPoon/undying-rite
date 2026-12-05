@@ -65,6 +65,14 @@ impl Args {
             .unwrap_or_else(|| default.to_string())
     }
 
+    /// 테스트 클라이언트 수. 0이면 아무것도 돌리지 않고 성공으로 끝나므로 거절합니다.
+    fn clients(&self, default: usize) -> Result<usize, String> {
+        match self.num("clients", default)? {
+            0 => Err("--clients는 1 이상이어야 합니다".into()),
+            n => Ok(n),
+        }
+    }
+
     /// 실행 시간 (초). 무한대, NaN, 0 이하는 시간 값으로 바꿀 때 패닉하므로 여기서 거릅니다.
     fn secs(&self, default: f64) -> Result<f64, String> {
         let v: f64 = self.num("secs", default)?;
@@ -100,7 +108,7 @@ fn run() -> Result<bool, String> {
     let map_path = PathBuf::from(args.str("map", "maps/test.txt"));
     match cmd.as_str() {
         "soak" => soak::run(soak::SoakOptions {
-            clients: args.num("clients", 4)?,
+            clients: args.clients(4)?,
             lag: LagSpec::new(args.num("lag-ms", 150)?, args.num("jitter-ms", 30)?),
             secs: args.secs(60.0)?,
             config_path,
@@ -118,7 +126,7 @@ fn run() -> Result<bool, String> {
         "clients" => {
             let url = args.0.get("url").cloned().ok_or("--url이 필요합니다")?;
             let room = args.0.get("room").cloned().ok_or("--room이 필요합니다")?;
-            let clients: usize = args.num("clients", 2)?;
+            let clients = args.clients(2)?;
             let secs = args.secs(600.0)?;
             // 옵션을 준 것만 붙입니다. 붙이지 않으면 서버의 --lag-ms, --jitter-ms 기본값이 적용됩니다.
             let mut query = Vec::new();
@@ -249,6 +257,18 @@ mod tests {
             parse("clients", &["--map", "maps/test.txt"]),
             Err("모르는 옵션 --map".into())
         );
+    }
+
+    #[test]
+    fn clients_must_be_at_least_one() {
+        let clients = |v: &str| {
+            let args = vec!["--clients".to_string(), v.to_string()];
+            Args::parse(&args, options_of("clients")?)?
+                .ok_or_else(String::new)?
+                .clients(2)
+        };
+        assert_eq!(clients("3"), Ok(3));
+        assert!(clients("0").is_err());
     }
 
     #[test]
