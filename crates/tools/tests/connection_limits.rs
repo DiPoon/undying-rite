@@ -20,8 +20,24 @@ const CPU_NOTE: &str =
     " (WSL CPU 상한이 걸려 있으면 시간이 밀려 실패할 수 있습니다. `wsl-cap`으로 확인하세요)";
 const MAP: &str = "../../maps/test.txt";
 
+/// 임시 설정 파일. 시험이 실패해 도중에 끝나도 남지 않게 버려질 때 지웁니다.
+struct TempConfig(PathBuf);
+
+impl Drop for TempConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl std::ops::Deref for TempConfig {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// 저장소 설정에서 `[net]`의 줄 몇 개만 바꾼 설정 파일을 임시 디렉터리에 만듭니다.
-fn config_with(name: &str, overrides: &[(&str, &str)]) -> PathBuf {
+fn config_with(name: &str, overrides: &[(&str, &str)]) -> TempConfig {
     let text = std::fs::read_to_string(CONFIG).unwrap();
     let mut changed = 0;
     let lines: Vec<String> = text
@@ -40,7 +56,7 @@ fn config_with(name: &str, overrides: &[(&str, &str)]) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("undying-rite-{}-{name}.toml", std::process::id()));
     std::fs::write(&path, lines.join("\n")).unwrap();
-    path
+    TempConfig(path)
 }
 
 async fn start(config: &Path) -> ServerHandle {
@@ -140,7 +156,6 @@ async fn silent_connection_leaves_the_room_after_idle_timeout() {
         "아무것도 오지 않는 연결이 방에 남아 있음{CPU_NOTE}"
     );
     drop(ws);
-    let _ = std::fs::remove_file(config);
 }
 
 /// 탭이 뒤로 간 브라우저처럼 읽기만 하고 아무것도 보내지 않는 연결. 서버의 Ping에 Pong으로 답하므로 남아야 합니다.
@@ -165,5 +180,4 @@ async fn connection_that_only_answers_pings_stays() {
     .await;
     assert!(read.is_err(), "읽기만 하는 연결이 끊김{CPU_NOTE}");
     assert_eq!(players_in(&handle, "READER").await, 1);
-    let _ = std::fs::remove_file(config);
 }
