@@ -137,6 +137,8 @@ impl std::error::Error for ConfigError {}
 const MESSAGE_RATE_MARGIN: f64 = 1.5;
 /// 미확인 입력 보관 한도가 최대 지연에서 필요한 수보다 이만큼은 커야 합니다.
 const PENDING_MARGIN: f64 = 1.5;
+/// 송신 대기열 검사의 여유 비율
+const SEND_QUEUE_MARGIN: f64 = 1.5;
 
 struct RangeCheck(Vec<String>);
 
@@ -297,8 +299,10 @@ impl BalanceConfig {
             ));
         }
         c.f("client.rate_max_deviation", cl.rate_max_deviation, 0.0, 0.2);
-        if let Err(m) = self.check_message_limit(n) {
-            c.0.push(m);
+        for check in [self.check_message_limit(n), self.check_send_queue(n)] {
+            if let Err(m) = check {
+                c.0.push(m);
+            }
         }
         if c.0.is_empty() {
             Ok(())
@@ -319,6 +323,29 @@ impl BalanceConfig {
         f64::from(self.sim.tick_rate) * (1.0 + self.client.rate_max_deviation)
             + 1.0 / self.client.ping_interval
             + 1.0 / keepalive_interval
+    }
+
+    /// 실제로 쓰이는 송신 대기열(`running.send_queue_max`)이 가장 긴 주입 지연과 밀린 틱을 몰아 보내는 것을 견디는지.
+    /// 지연선은 들어오는 채널과 지연 중인 대기열이 각각 `send_queue_max`개를 담고, 다 차면 방이 그 플레이어를 내보내므로
+    /// 모자라면 정상 연결도 쫓겨납니다. `check_message_limit`처럼 시작 때의 연결 제한값으로 검사합니다.
+    pub fn check_send_queue(&self, running: &NetSection) -> Result<(), String> {
+        let one_way_max_s = f64::from(
+            crate::protocol::MAX_INJECTED_RTT_MS + crate::protocol::MAX_INJECTED_JITTER_MS,
+        ) / 2.0
+            / 1000.0;
+        // 서버가 한 연결에 초당 보내는 수: 틱마다 상태, 그리고 지연 측정마다 응답
+        let per_second = f64::from(self.sim.tick_rate) + 1.0 / self.client.ping_interval;
+        let in_delay = one_way_max_s * per_second / 2.0;
+        let burst = f64::from(self.net.max_catchup_ticks);
+        let required = libm::ceil(in_delay.max(burst) * SEND_QUEUE_MARGIN);
+        if f64::from(running.send_queue_max) < required {
+            Err(format!(
+                "net.send_queue_max = {}가 최대 주입 지연이나 한 번에 따라잡는 틱 수에 여유를 둔 {required}보다 작습니다",
+                running.send_queue_max
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     /// 실제로 쓰이는 연결 제한값 `running`(메시지 수 한도와 Ping 간격)이 이 설정의 정상 송신량을 넉넉히 받는지.
@@ -441,6 +468,23 @@ mod tests {
     }
 
     #[test]
+    fn send_queue_must_cover_injected_delay_and_catch_up() {
+        let small = REAL.replace("send_queue_max = 256", "send_queue_max = 8");
+        let burst = REAL
+            .replace("send_queue_max = 256", "send_queue_max = 64")
+            .replace("max_catchup_ticks = 5 ", "max_catchup_ticks = 60 ");
+        for text in [small, burst] {
+            match BalanceConfig::from_toml_str(&text) {
+                Err(ConfigError::OutOfRange(items)) => assert!(
+                    items.iter().any(|m| m.contains("net.send_queue_max")),
+                    "{items:?}"
+                ),
+                other => panic!("교차 검사 오류가 나야 합니다: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn keepalive_must_fit_twice_in_idle_timeout() {
         let text = REAL.replace("keepalive_interval = 1.0", "keepalive_interval = 3.0");
         match BalanceConfig::from_toml_str(&text) {
@@ -487,7 +531,7 @@ mod tests {
                 crate::protocol::PROTOCOL_VERSION,
                 format!("{:016x}", schema_hash(REAL))
             ),
-            (5, "51471a2adac55f72".to_string()),
+            (6, "51471a2adac55f72".to_string()),
             "설정 항목이 바뀌었으면 protocol.rs의 PROTOCOL_VERSION을 올리고 이 시험의 두 값을 함께 고치세요"
         );
     }

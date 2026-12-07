@@ -402,6 +402,7 @@ impl Room {
                 tick: view.tick,
                 skipped: self.skipped_ticks,
                 ack: p.queue.ack(),
+                input_target: u32::try_from(p.queue.target(&self.queue_params)).unwrap_or(u32::MAX),
                 me: view.me,
                 others: view.others,
             };

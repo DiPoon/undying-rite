@@ -107,13 +107,14 @@ impl AppState {
         &self.0.net
     }
 
-    /// 방을 만들 때 설정과 맵을 다시 읽습니다. 연결 제한값(메시지 수 한도, Ping 간격)은 서버를 띄울 때의 값이므로,
-    /// 새 설정의 정상 송신량이 그 값으로 받아지는지도 확인합니다.
+    /// 방을 만들 때 설정과 맵을 다시 읽습니다. 연결 제한값(메시지 수 한도, Ping 간격, 송신 대기열)은 서버를 띄울 때의
+    /// 값이므로, 새 설정의 정상 송신량과 주입 지연을 그 값으로 감당할 수 있는지도 확인합니다.
     pub fn load_setup(&self) -> Result<Setup, String> {
         let setup = Setup::load(&self.0.opts.config_path, &self.0.opts.map_path)?;
         setup
             .cfg
             .check_message_limit(&self.0.net)
+            .and_then(|()| setup.cfg.check_send_queue(&self.0.net))
             .map_err(|e| format!("{e}. 연결 한도는 서버를 다시 띄워야 바뀝니다"))?;
         Ok(setup)
     }

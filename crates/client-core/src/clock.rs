@@ -21,6 +21,8 @@ struct ClockSample {
 
 const CLOCK_SAMPLES: usize = 16;
 const RTT_SMOOTHING: f64 = 0.2;
+/// 이보다 짧은 간격으로 이어서 온 상태는 한 묶음으로 보고 가장 새것만 틱 속도 표본으로 씁니다.
+const BURST_MS: f64 = 5.0;
 
 impl ServerClock {
     /// `rate`는 클라이언트 시계 1ms당 서버 틱 수입니다 (`RateEstimator`).
@@ -203,6 +205,16 @@ impl RateEstimator {
     }
 
     pub fn push(&mut self, now_ms: f64, tick: u64) {
+        // 서버에서 오는 방향이 잠깐 막혔다 풀리면 밀린 상태가 거의 같은 시각에 몰려 옵니다. 제때 온 것은 그중 마지막뿐이라,
+        // 모두 넣으면 도착 시각은 같고 틱만 다른 점들이 기울기를 끌어당겨 약 10초 동안 속도 추정이 틀어집니다.
+        if let Some(last) = self.samples.back_mut()
+            && now_ms - last.0 < BURST_MS
+        {
+            if tick as f64 > last.1 {
+                *last = (now_ms, tick as f64);
+            }
+            return;
+        }
         self.samples.push_back((now_ms, tick as f64));
         while self.samples.len() > 2
             && self
@@ -289,6 +301,32 @@ mod tests {
         }
         let est = r.ticks_per_ms(nominal) * 1000.0;
         assert!((est - 29.25).abs() < 0.05, "{est}");
+    }
+
+    #[test]
+    fn rate_ignores_a_burst_of_late_states() {
+        let mut r = rate();
+        let tick_ms = 1000.0 / 30.0;
+        let on_time = |tick: u64| tick as f64 * tick_ms;
+        for tick in 0..300u64 {
+            r.push(on_time(tick), tick);
+        }
+        // 2초 동안 아무것도 오지 않다가 그동안의 상태 60개가 거의 같은 시각에 옵니다.
+        let burst_at = on_time(360);
+        for tick in 300..360u64 {
+            r.push(burst_at + (tick - 300) as f64 * 0.05, tick);
+        }
+        let nominal = 1.0 / tick_ms;
+        let mut worst: f64 = 0.0;
+        for tick in 361..660u64 {
+            r.push(on_time(tick), tick);
+            worst = worst.max((r.ticks_per_ms(nominal) / nominal - 1.0).abs());
+        }
+        assert!(
+            worst < 0.005,
+            "추정이 명목값에서 {:.2}% 벗어남",
+            worst * 100.0
+        );
     }
 
     #[test]

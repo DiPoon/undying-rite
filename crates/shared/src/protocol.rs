@@ -8,7 +8,7 @@ use std::fmt;
 /// 메시지 형식이나 설정 항목이 바뀌면 올립니다. 환영 메시지는 설정 원문을 보내고 클라이언트는 모르는 항목을 거절하므로,
 /// 설정 항목만 바뀌어도 옛 페이지는 입장한 뒤에야 실패합니다. 버전을 올리면 입장 단계에서 "새로고침해 주세요"로 거절됩니다.
 /// 설정 항목이 바뀌었는데 올리지 않으면 `config.rs`의 `protocol_version_follows_config_schema` 시험이 실패합니다.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// 연결별 지연 주입(시험용)의 상한. 서버는 주소의 값을 여기서 자르고, 설정 검증은 클라이언트의 미확인 입력
 /// 보관 한도가 이 지연을 덮는지 확인합니다.
@@ -64,6 +64,9 @@ pub enum ServerMsg {
         skipped: u64,
         /// 서버가 마지막으로 처리한 이 플레이어의 입력 일련번호. 아직 없으면 0
         ack: u32,
+        /// 서버가 이 플레이어의 입력을 모아 두려는 칸 수 (버퍼 목표 + 흔들림 때문에 늘린 칸). 클라이언트가 프레임이 밀렸을 때
+        /// 만들 입력 수를 정하는 데 씁니다.
+        input_target: u32,
         me: Option<Character>,
         others: Vec<OtherCharacter>,
     },
@@ -268,6 +271,7 @@ mod tests {
             tick: 99,
             skipped: 0,
             ack: 5,
+            input_target: 3,
             me: Some(me.clone()),
             others: vec![],
         };

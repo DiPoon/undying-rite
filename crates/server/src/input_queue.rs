@@ -136,6 +136,11 @@ impl InputQueue {
         self.queue.len()
     }
 
+    /// 지금 모아 두려는 칸 수: 버퍼 목표에 흔들림 때문에 늘린 칸을 더한 것
+    pub fn target(&self, p: &QueueParams) -> usize {
+        p.buffer_target + self.extra
+    }
+
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
@@ -188,7 +193,7 @@ impl InputQueue {
             return vec![self.last_input];
         }
 
-        let target = p.buffer_target + self.extra;
+        let target = self.target(p);
         let mut out = Vec::new();
         while out.len() < p.max_per_tick {
             let has_credit = self.credit >= CREDIT_UNIT;

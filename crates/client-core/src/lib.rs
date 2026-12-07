@@ -57,7 +57,8 @@ fn catch_up(due: u32, skipped: u32, buffer: u32, max_substitute: u32, max_ticks:
         let replay = due.saturating_sub(1).min(can_substitute);
         (replay, due - replay, false)
     };
-    let replay = replay.min(max_ticks);
+    // 상한에 걸려도 지금 키는 적어도 한 틱 씁니다.
+    let replay = replay.min(max_ticks.saturating_sub(1));
     let fresh = fresh.min(max_ticks - replay);
     CatchUp {
         replay,
@@ -109,6 +110,8 @@ struct Session {
     last_input: CharacterInput,
     /// 마지막으로 그린 화면의 카메라와 그 화면에 그린 자기 위치. 사용자는 이 화면을 보고 포인터를 놓았습니다.
     drawn: Option<(Camera, Vec2)>,
+    /// 서버가 이 플레이어의 입력을 모아 두려는 칸 수 (상태 메시지로 받음)
+    input_target: u32,
     recent_errors: VecDeque<(f64, f64)>,
     last_server_pos: Option<Vec2>,
     server_distance_m: f64,
@@ -243,11 +246,13 @@ impl Client {
                 tick,
                 skipped,
                 ack,
+                input_target,
                 me,
                 others,
             } => {
                 if let Some(s) = self.session.as_mut() {
                     s.on_state(tick, skipped, ack, me.as_ref(), others, now_ms);
+                    s.input_target = input_target;
                 }
                 Ok(())
             }
@@ -295,6 +300,7 @@ impl Client {
             }
         };
         let params = SimParams::from_config(&cfg);
+        let input_target = cfg.net.input_buffer_target;
         let cl = &cfg.client;
         let playback = Playback::new(PlaybackParams {
             arrival_window_ms: cl.interp_arrival_window * 1000.0,
@@ -328,6 +334,7 @@ impl Client {
             last_ack: 0,
             last_input: CharacterInput::default(),
             drawn: None,
+            input_target,
             recent_errors: VecDeque::new(),
             last_server_pos: None,
             server_distance_m: 0.0,
@@ -541,7 +548,7 @@ impl Session {
             let plan = catch_up(
                 due,
                 skipped,
-                self.cfg.net.input_buffer_target,
+                self.input_target,
                 self.cfg.net.input_max_substitute,
                 self.cfg.client.max_catchup_ticks,
             );
@@ -569,7 +576,9 @@ impl Session {
                 self.accum_ticks - f64::from(due)
             };
         } else {
+            // 이 멈춤 동안 서버는 멈춤 입력으로 버퍼를 다시 채우므로, 멈추기 전 키를 이어 쓰면 이미 뗀 키로 움직이게 됩니다.
             self.accum_ticks = 0.0;
+            self.last_input = self.input_from(controls, viewport);
         }
 
         self.predictor
@@ -770,10 +779,15 @@ mod tests {
     }
 
     fn state_with_me(tick: u64, ack: u32) -> String {
+        state_with_target(tick, ack, 3)
+    }
+
+    fn state_with_target(tick: u64, ack: u32, input_target: u32) -> String {
         protocol::encode(&ServerMsg::State {
             tick,
             skipped: 0,
             ack,
+            input_target,
             me: Some(shared::sim::Character {
                 id: PlayerId(1),
                 pos: Vec2::new(1.5, 1.5),
@@ -855,10 +869,52 @@ mod tests {
             "한 번에 만드는 수의 상한"
         );
         assert_eq!(
+            catch_up(2, 0, 3, 4, 1),
+            c(0, 1, true),
+            "상한 1이어도 지금 키"
+        );
+        assert_eq!(
+            catch_up(12, 0, 3, 8, 8),
+            c(7, 1, true),
+            "대신 쓰기가 많아도 지금 키 한 틱"
+        );
+        assert_eq!(
+            catch_up(9, 0, 7, 4, 16),
+            c(4, 5, false),
+            "서버가 버퍼를 늘려 둔 경우"
+        );
+        assert_eq!(
             catch_up(2, 0, 0, 4, 8),
             c(1, 1, false),
             "버퍼 0이어도 지금 키 한 틱"
         );
+    }
+
+    /// 보낸 입력들의 `move_x` (이 시험들은 오른쪽과 멈춤만 씁니다)
+    fn move_x_of(out: &[String]) -> Vec<i8> {
+        out.iter()
+            .filter(|m| m.contains(r#""type":"input""#))
+            .map(|m| i8::from(m.contains(r#""move_x":1"#)))
+            .collect()
+    }
+
+    #[test]
+    fn keys_released_during_a_long_pause_are_not_replayed() {
+        let mut c = joined_client();
+        c.set_keys(false, false, false, true);
+        let mut now = 0.0;
+        for _ in 0..30 {
+            now += 1000.0 / 30.0;
+            c.update(now);
+        }
+        c.set_keys(false, false, false, false);
+        // max_frame_gap(1초)를 넘는 멈춤이라 이 프레임은 입력을 만들지 않습니다.
+        now += 2000.0;
+        assert!(move_x_of(&c.update(now)).is_empty());
+        // 그 다음 프레임도 조금 늦어 밀린 틱을 만들 때, 멈추기 전의 오른쪽 키를 되풀이하면 안 됩니다.
+        now += 110.0;
+        let sent = move_x_of(&c.update(now));
+        assert!(!sent.is_empty() && sent.iter().all(|&x| x == 0), "{sent:?}");
     }
 
     /// 오른쪽을 누른 채 달리다가 `gap_ms` 동안 프레임이 멈추고, 그사이 키를 뗍니다(탭을 숨기면 브라우저가 키를 모두 뗌).
@@ -882,11 +938,27 @@ mod tests {
                 .unwrap();
         }
         now += gap_ms;
-        c.update(now)
-            .iter()
-            .filter(|m| m.contains(r#""type":"input""#))
-            .map(|m| if m.contains(r#""move_x":1"#) { 1 } else { 0 })
-            .collect()
+        move_x_of(&c.update(now))
+    }
+
+    #[test]
+    fn catch_up_uses_the_buffer_the_server_reports() {
+        // 310ms(9~10틱) 멈춤. 서버가 버퍼를 3칸으로 두면 다시 채우는 중이라 4 + 3개만 만들고, 7칸으로 늘려 두었으면
+        // 아직 다시 채우는 중이 아니라 한 번에 만드는 상한(8개)까지 만듭니다.
+        let sent_after_gap = |target: u32| {
+            let mut c = joined_client();
+            c.on_message(&state_with_target(1, 0, target), 0.0).unwrap();
+            c.set_keys(false, false, false, true);
+            let mut now = 0.0;
+            for _ in 0..30 {
+                now += 1000.0 / 30.0;
+                c.update(now);
+            }
+            now += 310.0;
+            move_x_of(&c.update(now)).len()
+        };
+        assert_eq!(sent_after_gap(3), 7);
+        assert_eq!(sent_after_gap(7), 8);
     }
 
     #[test]
@@ -914,6 +986,7 @@ mod tests {
             tick: 0,
             skipped: 0,
             ack: 0,
+            input_target: 3,
             me: Some(shared::sim::Character {
                 id: PlayerId(1),
                 pos: Vec2::new(1.5, 1.5),
@@ -977,6 +1050,7 @@ mod tests {
                 tick,
                 skipped,
                 ack: 0,
+                input_target: 3,
                 me: None,
                 others: vec![],
             })

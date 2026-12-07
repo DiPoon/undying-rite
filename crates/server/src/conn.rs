@@ -431,7 +431,7 @@ mod tests {
         let join = |code: &'static str| {
             let app = app.clone();
             async move {
-                let (out_tx, out_rx) = mpsc::channel(16);
+                let (out_tx, out_rx) = mpsc::channel(4096);
                 let r = join_room(&app, code, "가", out_tx, LagSpec::default(), 1).await;
                 (r.map(|_| ()), out_rx)
             }
