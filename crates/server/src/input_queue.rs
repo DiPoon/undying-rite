@@ -162,7 +162,8 @@ impl InputQueue {
                 self.stats.shrinks += 1;
                 // 목표만 줄이면 따라잡기는 하나 꺼낸 뒤에도 목표보다 길 때만 동작하므로, 대기열은 늘린 한 칸이 남은 채
                 // 계속 한 틱 늦게 적용됩니다. 한 번은 처음 채운 뒤의 깊이(목표보다 한 칸 얕음)까지 내려가게 합니다.
-                self.shed = true;
+                // 다시 채우는 중이면 줄어든 목표까지만 채우므로 더 뺄 칸이 없습니다.
+                self.shed = self.primed;
             }
             self.quiet_since = self.ticks;
             // 조용했으므로 예전 대신 쓰기로 남은 늘릴 준비는 버립니다. 남겨 두면 한참 움직이다 멈췄을 때 늘리자마자
@@ -481,6 +482,37 @@ mod tests {
             "{:?}",
             q.stats
         );
+    }
+
+    #[test]
+    fn shrinking_while_refilling_keeps_the_normal_depth() {
+        let mut p = params();
+        p.buffer_target = 3;
+        let mut q = InputQueue::default();
+        let mut seq = 0;
+        let step = |q: &mut InputQueue, seq: &mut u32, arrive: u32| {
+            for _ in 0..arrive {
+                *seq += 1;
+                q.push(*seq, input(0), &p);
+            }
+            q.take_for_tick(&p, |_| true);
+        };
+        step(&mut q, &mut seq, 3);
+        for _ in 0..20 {
+            step(&mut q, &mut seq, 1);
+        }
+        // 서 있다가 탭을 오래 숨깁니다. 대신 쓰기로 버퍼가 한 칸 늘고, 다시 채우는 동안 조용해서 도로 줄어듭니다.
+        for _ in 0..(p.shrink_after_ticks * 2) {
+            step(&mut q, &mut seq, 0);
+        }
+        assert_eq!((q.stats.grows, q.stats.shrinks), (1, 1), "{:?}", q.stats);
+        // 돌아온 클라이언트는 서버가 채운 칸 다음 번호부터 보냅니다.
+        seq = q.ack();
+        step(&mut q, &mut seq, 3);
+        assert_eq!(q.len(), 2, "다시 채운 뒤의 정상 깊이");
+        step(&mut q, &mut seq, 2);
+        step(&mut q, &mut seq, 0);
+        assert_eq!(q.len(), 2, "{:?}", q.stats);
     }
 
     #[test]

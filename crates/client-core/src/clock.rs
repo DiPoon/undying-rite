@@ -21,7 +21,8 @@ struct ClockSample {
 
 const CLOCK_SAMPLES: usize = 16;
 const RTT_SMOOTHING: f64 = 0.2;
-/// 이보다 짧은 간격으로 이어서 온 상태는 한 묶음(밀렸다 몰려 온 것)으로 보고, 제때 온 마지막 것만 도착 기록으로 씁니다.
+/// 이보다 짧은 간격으로 이어서 온 상태는 한 묶음(밀렸다 몰려 온 것)으로 봅니다. 틱 속도 추정은 제때 온 마지막 것만 표본으로
+/// 쓰고, 보간 재생은 묶음이 길 때만 마지막 것 하나로 합칩니다.
 const BURST_MS: f64 = 5.0;
 
 impl ServerClock {
@@ -136,9 +137,18 @@ impl Playback {
     /// 도착이 고르면 설정한 지연 그대로이고, 흔들림이 크면 그만큼만 더 늦춰 끊기지 않게 합니다.
     /// `rate`는 클라이언트 시계 1ms당 서버 틱 수입니다 (`RateEstimator`).
     fn target(&self, now_ms: f64, rate: f64, delay_ticks: f64) -> Option<f64> {
-        let offsets = self.arrivals.iter().map(|&(t, k)| k - t * rate);
-        let earliest = offsets.clone().max_by(|a, b| a.total_cmp(b))?;
-        let latest = offsets.min_by(|a, b| a.total_cmp(b))?;
+        let mut offsets = self.arrivals.iter().rev().map(|&(t, k)| k - t * rate);
+        let newest = offsets.next()?;
+        let (mut earliest, mut latest) = (newest, newest);
+        for o in offsets {
+            // 뒤에 온 상태보다 이만큼 넘게 늦었으면 서버나 망이 막혔다 풀린 것이라 흔들림으로 보지 않습니다. 남기면 재생 목표가
+            // 막히기 직전으로 끌려가서, 그 기록이 창에서 빠질 때까지 상대를 늦게 그리다가 한 번에 건너뜁니다.
+            if earliest - o > self.params.snap_ticks {
+                continue;
+            }
+            earliest = earliest.max(o);
+            latest = latest.min(o);
+        }
         Some(now_ms * rate + (earliest - delay_ticks).min(latest - 1.0))
     }
 
@@ -412,6 +422,39 @@ mod tests {
             }
         }
         f64::from(starved) / f64::from(frames)
+    }
+
+    #[test]
+    fn a_server_stall_does_not_drag_playback_back() {
+        let mut p = playback();
+        let tick_ms = 1000.0 / 30.0;
+        let rate = 1.0 / tick_ms;
+        let delay = 3.0;
+        let arrive = |tick: u64| tick as f64 * tick_ms + 75.0;
+        let mut last = 0.0;
+        let mut step = |p: &mut Playback, now: f64, newest: u64| {
+            p.advance(now, now - last, rate, delay, Some(newest));
+            last = now;
+            p.tick().unwrap()
+        };
+        for tick in 0..300u64 {
+            p.on_state(tick, arrive(tick));
+            step(&mut p, arrive(tick), tick);
+        }
+        // 서버가 0.5초(15틱) 멈췄다 풀리면 5틱만 몰아서 돌리고 나머지는 건너뜁니다. 서버 시간축으로는 늦은 상태 5개 뒤에
+        // 제때 온 상태가 이어집니다.
+        for tick in 300..305u64 {
+            p.on_state(tick, arrive(315));
+        }
+        step(&mut p, arrive(315), 304);
+        for tick in 316..420u64 {
+            p.on_state(tick, arrive(tick));
+            let t = step(&mut p, arrive(tick), tick);
+            assert!(
+                t >= tick as f64 - delay - 1.0,
+                "{tick}틱을 받은 뒤 재생 시각 {t}"
+            );
+        }
     }
 
     #[test]
