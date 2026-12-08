@@ -154,11 +154,14 @@ impl InputQueue {
     ) -> Vec<CharacterInput> {
         self.ticks += 1;
         self.credit = (self.credit + p.credit_gain).min(p.credit_cap);
-        if self.extra > 0 && self.ticks - self.quiet_since > p.shrink_after_ticks {
-            self.extra -= 1;
+        if self.ticks - self.quiet_since > p.shrink_after_ticks {
+            if self.extra > 0 {
+                self.extra -= 1;
+                self.stats.shrinks += 1;
+            }
             self.quiet_since = self.ticks;
-            self.stats.shrinks += 1;
-            // 줄이는 것은 조용했다는 뜻이므로, 예전 대신 쓰기로 남은 늘릴 준비는 버립니다.
+            // 조용했으므로 예전 대신 쓰기로 남은 늘릴 준비는 버립니다. 남겨 두면 한참 움직이다 멈췄을 때 늘리자마자
+            // 다음 틱에 도로 줄입니다.
             self.grow_pending = false;
         }
         self.stats.extra_buffer = self.extra;
@@ -422,6 +425,33 @@ mod tests {
             "늘렸던 칸이 따라잡기로 줄어듦: {}",
             q.len()
         );
+    }
+
+    #[test]
+    fn stale_grow_is_dropped_after_a_quiet_period() {
+        let p = params();
+        let mut q = InputQueue::default();
+        q.push(1, input(1), &p);
+        q.push(2, input(1), &p);
+        take(&mut q, &p);
+        take(&mut q, &p);
+        take(&mut q, &p); // 3번 칸을 대신 씀 → 늘릴 준비
+        assert_eq!((q.ack(), q.stats.starved_ticks), (3, 1));
+        // 조용한 시간보다 길게 쉬지 않고 움직인 뒤 멈춰 섭니다.
+        let mut seq = 3;
+        let mut step = |q: &mut InputQueue, still: bool| {
+            seq += 1;
+            q.push(seq, input(1), &p);
+            q.take_for_tick(&p, |_| still);
+        };
+        for _ in 0..(p.shrink_after_ticks + 5) {
+            step(&mut q, false);
+        }
+        for _ in 0..10 {
+            step(&mut q, true);
+        }
+        assert_eq!(q.stats.starved_ticks, 1, "{:?}", q.stats);
+        assert_eq!((q.stats.grows, q.stats.shrinks), (0, 0), "{:?}", q.stats);
     }
 
     #[test]

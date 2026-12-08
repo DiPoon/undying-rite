@@ -13,10 +13,10 @@ use predict::{PredictionStats, Predictor};
 use render::{Camera, DebugInfo, MapRender, RenderCharacter, RenderState, Status};
 use serde::Serialize;
 use shared::math::Vec2;
-use shared::protocol::{self, ClientMsg, PROTOCOL_VERSION, RejectReason, ServerMsg};
+use shared::protocol::{self, ClientMsg, PROTOCOL_VERSION, RejectReason, RosterEntry, ServerMsg};
 use shared::sim::{CharacterInput, PlayerId, World};
 use shared::{BalanceConfig, Map, SimParams};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const RECENT_ERROR_WINDOW_MS: f64 = 5000.0;
 /// 보간용 상태 보관 개수에 더하는 여유 (초)
@@ -100,6 +100,7 @@ struct Session {
     remote: Interpolator,
     playback: Playback,
     clock: ServerClock,
+    /// 방에 있는 플레이어와, 나갔지만 아직 그려지고 있는 플레이어의 이름
     roster: BTreeMap<PlayerId, String>,
     last_ping_ms: Option<f64>,
     /// 다음 로컬 틱까지 쌓인 시간 (틱 단위, 0~1)
@@ -238,7 +239,7 @@ impl Client {
             }
             ServerMsg::Roster { players } => {
                 if let Some(s) = self.session.as_mut() {
-                    s.roster = players.into_iter().map(|p| (p.id, p.name)).collect();
+                    s.set_roster(players);
                 }
                 Ok(())
             }
@@ -472,6 +473,17 @@ impl Client {
 }
 
 impl Session {
+    fn set_roster(&mut self, players: Vec<RosterEntry>) {
+        let present: BTreeSet<PlayerId> = players.iter().map(|p| p.id).collect();
+        // 나간 플레이어도 보간 지연만큼 과거의 상태로 잠깐 더 그려지므로, 그때까지 이름을 남깁니다.
+        // 번호는 방 안에서 다시 쓰이지 않아 섞이지 않습니다.
+        let remote = &self.remote;
+        self.roster
+            .retain(|id, _| present.contains(id) || remote.holds(*id));
+        self.roster
+            .extend(players.into_iter().map(|p| (p.id, p.name)));
+    }
+
     fn on_state(
         &mut self,
         tick: u64,
@@ -939,6 +951,67 @@ mod tests {
         }
         now += gap_ms;
         move_x_of(&c.update(now))
+    }
+
+    #[test]
+    fn a_leaving_player_keeps_the_name_while_still_drawn() {
+        let mut c = joined_client();
+        let roster = |ids: &[(u32, &str)]| {
+            protocol::encode(&ServerMsg::Roster {
+                players: ids
+                    .iter()
+                    .map(|&(id, name)| RosterEntry {
+                        id: PlayerId(id),
+                        name: name.into(),
+                    })
+                    .collect(),
+            })
+            .unwrap()
+        };
+        let state = |tick: u64, with_other: bool| {
+            let others = if with_other {
+                vec![shared::OtherCharacter {
+                    id: PlayerId(2),
+                    pos: Vec2::new(3.5, 1.5),
+                    facing: 0.0,
+                }]
+            } else {
+                vec![]
+            };
+            match protocol::decode_server(&state_with_target(tick, 0, 3)).unwrap() {
+                ServerMsg::State {
+                    tick,
+                    skipped,
+                    ack,
+                    input_target,
+                    me,
+                    ..
+                } => protocol::encode(&ServerMsg::State {
+                    tick,
+                    skipped,
+                    ack,
+                    input_target,
+                    me,
+                    others,
+                })
+                .unwrap(),
+                _ => unreachable!(),
+            }
+        };
+        let tick_ms = 1000.0 / 30.0;
+        c.on_message(&roster(&[(1, "가"), (2, "나")]), 0.0).unwrap();
+        // 10틱까지 있던 상대가 나갑니다. 명단은 바로 바뀌지만 보간 지연 때문에 상대는 잠깐 더 그려집니다.
+        for tick in 1..=12u64 {
+            let now = tick as f64 * tick_ms;
+            c.on_message(&state(tick, tick <= 10), now).unwrap();
+            if tick == 11 {
+                c.on_message(&roster(&[(1, "가")]), now).unwrap();
+            }
+            c.update(now);
+        }
+        let rs = c.render_state();
+        let other = rs.characters.iter().find(|ch| !ch.is_self);
+        assert_eq!(other.map(|ch| ch.name.as_str()), Some("나"));
     }
 
     #[test]

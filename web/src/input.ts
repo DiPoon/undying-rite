@@ -23,8 +23,10 @@ export class Input {
       if (e.key === 'Meta') this.held.clear();
       else this.held.delete(e.code);
     });
-    // 창이 포커스를 잃으면 keyup을 받지 못하므로 모두 뗀 것으로 칩니다.
+    // 창이 포커스를 잃거나 컨텍스트 메뉴가 열려 있으면 keyup을 받지 못하므로 모두 뗀 것으로 칩니다.
     window.addEventListener('blur', () => this.held.clear());
+    window.addEventListener('contextmenu', () => this.held.clear());
+    target.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.held.clear();
     });

@@ -4,6 +4,9 @@
 #
 # 하는 일
 #   1. Cargo의 target을 WSL 홈 아래에 만들고 저장소의 target을 그쪽으로 잇는 심볼릭 링크로 둡니다.
+#      체크아웃(git 작업 트리 포함)마다 따로 둡니다. 하나를 같이 쓰면 Cargo가 두 체크아웃의 산출물을 같은 것으로 보고,
+#      소스가 마지막 빌드보다 오래됐으면 다시 컴파일하지 않아서, 다른 체크아웃의 코드를 검사하고 통과시킬 수 있습니다.
+#      UR_TARGET_DIR로 바꿀 때도 체크아웃마다 다른 경로를 주세요.
 #      /mnt/e 같은 Windows 드라이브는 파일 쓰기가 매우 느려서 산출물을 거기에 쌓으면 빌드가 멈춘 것처럼 됩니다.
 #   2. rust-toolchain.toml의 툴체인, 타깃, 구성요소를 설치합니다.
 #   3. Cargo.lock의 wasm-bindgen과 같은 버전의 wasm-bindgen-cli를 설치합니다.
@@ -11,7 +14,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET_HOME="${UR_TARGET_DIR:-$HOME/.cache/undying-rite/target}"
+TARGET_HOME="${UR_TARGET_DIR:-$HOME/.cache/undying-rite/target-$(basename "$ROOT")-$(printf '%s' "$ROOT" | sha1sum | cut -c1-8)}"
 cd "$ROOT"
 
 step() { printf '\n== %s\n' "$*"; }

@@ -1,7 +1,7 @@
 //! 다른 캐릭터의 보간. 받은 서버 상태를 틱 순으로 쌓아 두고 재생 시각을 감싸는 두 상태 사이를 보간합니다.
 
 use shared::math::lerp_angle;
-use shared::sim::OtherCharacter;
+use shared::sim::{OtherCharacter, PlayerId};
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone)]
@@ -39,6 +39,13 @@ impl Interpolator {
         while self.snaps.len() > self.capacity {
             self.snaps.pop_front();
         }
+    }
+
+    /// 보관한 상태 가운데 이 캐릭터가 있는 것이 있는지 (곧 그려질 수 있음)
+    pub fn holds(&self, id: PlayerId) -> bool {
+        self.snaps
+            .iter()
+            .any(|s| s.others.iter().any(|o| o.id == id))
     }
 
     pub fn newest_tick(&self) -> Option<u64> {
@@ -89,7 +96,6 @@ impl Interpolator {
 mod tests {
     use super::*;
     use shared::math::Vec2;
-    use shared::sim::PlayerId;
 
     fn other(x: f64) -> OtherCharacter {
         OtherCharacter {

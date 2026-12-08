@@ -31,6 +31,11 @@ target_on_linux_fs() {
   [ -L target ] || { echo "target이 심볼릭 링크가 아닙니다. bash scripts/setup.sh 를 실행하세요."; return 1; }
   local real fstype
   real="$(readlink -f target)"
+  # 예전 setup.sh가 만든, 모든 체크아웃이 같이 쓰던 경로입니다. 다른 체크아웃의 코드를 검사할 수 있습니다.
+  if [ "$real" = "$HOME/.cache/undying-rite/target" ]; then
+    echo "target을 다른 체크아웃과 같이 씁니다. bash scripts/setup.sh 를 다시 실행하세요."
+    return 1
+  fi
   fstype="$(findmnt -no FSTYPE -T "$real")"
   echo "target -> $real (파일시스템: $fstype)"
   case "$fstype" in

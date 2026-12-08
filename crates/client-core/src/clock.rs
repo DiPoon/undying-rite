@@ -21,7 +21,7 @@ struct ClockSample {
 
 const CLOCK_SAMPLES: usize = 16;
 const RTT_SMOOTHING: f64 = 0.2;
-/// 이보다 짧은 간격으로 이어서 온 상태는 한 묶음으로 보고 가장 새것만 틱 속도 표본으로 씁니다.
+/// 이보다 짧은 간격으로 이어서 온 상태는 한 묶음(밀렸다 몰려 온 것)으로 보고, 제때 온 마지막 것만 도착 기록으로 씁니다.
 const BURST_MS: f64 = 5.0;
 
 impl ServerClock {
@@ -98,6 +98,16 @@ impl Playback {
     }
 
     pub fn on_state(&mut self, tick: u64, now_ms: f64) {
+        // 앞의 늦은 것까지 남기면 재생 목표가 막히기 직전으로 끌려가서, 그 기록이 창에서 빠질 때까지 상대를 늦게 그리다가
+        // 한 번에 건너뜁니다.
+        if let Some(last) = self.arrivals.back_mut()
+            && now_ms - last.0 < BURST_MS
+        {
+            if tick as f64 > last.1 {
+                *last = (now_ms, tick as f64);
+            }
+            return;
+        }
         self.arrivals.push_back((now_ms, tick as f64));
         while let Some(&(t, _)) = self.arrivals.front() {
             if now_ms - t > self.params.arrival_window_ms && self.arrivals.len() > 1 {
@@ -351,6 +361,37 @@ mod tests {
         p.advance(now + 10.0, 10.0, 1.0 / tick_ms, delay, Some(300));
         let after = p.tick().unwrap();
         assert!(after - before <= 10.0 / tick_ms * 1.1 + 1e-9);
+    }
+
+    #[test]
+    fn playback_returns_to_the_present_right_after_a_burst() {
+        let mut p = playback();
+        let tick_ms = 1000.0 / 30.0;
+        let rate = 1.0 / tick_ms;
+        let delay = 3.0;
+        let arrive = |tick: u64| tick as f64 * tick_ms + 75.0;
+        let mut last = 0.0;
+        let mut step = |p: &mut Playback, now: f64, newest: u64| {
+            p.advance(now, now - last, rate, delay, Some(newest));
+            last = now;
+            p.tick().unwrap()
+        };
+        for tick in 0..300u64 {
+            p.on_state(tick, arrive(tick));
+            step(&mut p, arrive(tick), tick);
+        }
+        // 1초 막혔다 그동안의 상태 30개가 한꺼번에 온 뒤, 정상으로 이어집니다.
+        for tick in 300..330u64 {
+            p.on_state(tick, arrive(330));
+        }
+        for tick in 330..420u64 {
+            p.on_state(tick, arrive(tick));
+            let t = step(&mut p, arrive(tick), tick);
+            assert!(
+                t >= tick as f64 - delay - 1.0,
+                "{tick}틱을 받은 뒤 재생 시각 {t}"
+            );
+        }
     }
 
     #[test]

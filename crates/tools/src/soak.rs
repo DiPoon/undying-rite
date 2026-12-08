@@ -198,15 +198,17 @@ pub fn run(opts: SoakOptions) -> Result<bool, String> {
 
     let mut checks = Vec::new();
     let min_states = (secs * f64::from(tick_rate) * MIN_STATE_RATIO) as u64;
+    // 끊김, 메시지 오류, 입장 실패, 상태 부족 가운데 하나라도 있으면 문제가 있는 클라이언트
+    let is_broken = |o: &Outcome| {
+        o.disconnected.is_some()
+            || !o.errors.is_empty()
+            || !o.joined
+            || o.report.decode_errors > 0
+            || o.report.states_received < min_states
+    };
     let broken: Vec<String> = outcomes
         .iter()
-        .filter(|o| {
-            o.disconnected.is_some()
-                || !o.errors.is_empty()
-                || !o.joined
-                || o.report.decode_errors > 0
-                || o.report.states_received < min_states
-        })
+        .filter(|o| is_broken(o))
         .map(|o| {
             format!(
                 "{}: 끊김={:?} 오류={:?} 입장={} 상태수={}",
@@ -307,10 +309,7 @@ pub fn run(opts: SoakOptions) -> Result<bool, String> {
     let skew_dropped: u64 = skew_report.as_ref().map_or(u64::MAX, |r| {
         r.players.iter().map(|p| p.queue.dropped).sum()
     });
-    let skew_broken = skew_outcomes.len() != SKEWS.len()
-        || skew_outcomes.iter().any(|o| {
-            o.disconnected.is_some() || !o.joined || o.report.states_received < min_states
-        });
+    let skew_broken = skew_outcomes.len() != SKEWS.len() || skew_outcomes.iter().any(is_broken);
     checks.push(Check {
         name: "시계가 ±2.5% 다른 클라이언트도 예측 오차 1cm 이하, 넘쳐서 버린 입력 없음".into(),
         pass: !skew_broken && skew_err <= ONE_CM && skew_dropped == 0,
@@ -319,7 +318,7 @@ pub fn run(opts: SoakOptions) -> Result<bool, String> {
             skew_err * 100.0,
             skew_dropped,
             if skew_broken {
-                ", 연결 문제 있음"
+                ", 연결이나 메시지에 문제 있음"
             } else {
                 ""
             }

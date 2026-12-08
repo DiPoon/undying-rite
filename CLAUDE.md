@@ -55,7 +55,7 @@
 
 | 할 일 | 명령 |
 |---|---|
-| 환경 준비 (처음 한 번, 여러 번 해도 됨) | `bash scripts/setup.sh` — `target`을 `~/.cache/undying-rite/target`으로 잇는 링크, 툴체인, `wasm-bindgen-cli`(Cargo.lock과 같은 버전), `npm ci` |
+| 환경 준비 (처음 한 번, 여러 번 해도 됨) | `bash scripts/setup.sh` — `target`을 `~/.cache/undying-rite/` 아래 체크아웃별 디렉터리로 잇는 링크, 툴체인, `wasm-bindgen-cli`(Cargo.lock과 같은 버전), `npm ci` |
 | 전체 검사 (보고 전에 반드시) | `bash scripts/check.sh` (3~5분. 작업 중에는 `--quick`으로 화면 없는 시험을 10초로 줄일 수 있지만 보고에는 전체 결과를 씀) |
 | 서버 + 브라우저 껍데기 실행 | `bash scripts/run.sh` → `http://127.0.0.1:8080/` (wasm과 `web/dist`를 빌드한 뒤 서버를 띄움, Ctrl+C로 끝냄) |
 | 서버만 실행 | `cargo run -p server -- --help` (옵션: `--bind`, `--static`, `--config`, `--map`, `--lag-ms`, `--jitter-ms`) |
