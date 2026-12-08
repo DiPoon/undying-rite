@@ -70,6 +70,8 @@ impl ServerClock {
 pub struct Playback {
     params: PlaybackParams,
     arrivals: VecDeque<(f64, f64)>,
+    /// 지금 이어지는 묶음(`BURST_MS` 안에 잇따라 온 상태)이 `arrivals` 끝에서 차지하는 개수와 그 첫 틱
+    burst: (usize, f64),
     tick: Option<f64>,
 }
 
@@ -93,22 +95,33 @@ impl Playback {
         Playback {
             params,
             arrivals: VecDeque::new(),
+            burst: (0, 0.0),
             tick: None,
         }
     }
 
     pub fn on_state(&mut self, tick: u64, now_ms: f64) {
-        // 앞의 늦은 것까지 남기면 재생 목표가 막히기 직전으로 끌려가서, 그 기록이 창에서 빠질 때까지 상대를 늦게 그리다가
-        // 한 번에 건너뜁니다.
-        if let Some(last) = self.arrivals.back_mut()
-            && now_ms - last.0 < BURST_MS
-        {
-            if tick as f64 > last.1 {
-                *last = (now_ms, tick as f64);
-            }
-            return;
+        let t = tick as f64;
+        let same_burst = self
+            .arrivals
+            .back()
+            .is_some_and(|last| now_ms - last.0 < BURST_MS);
+        self.burst = if same_burst {
+            (self.burst.0 + 1, self.burst.1)
+        } else {
+            (1, t)
+        };
+        self.arrivals.push_back((now_ms, t));
+        // 짧게 막혔다 몰려 온 것은 흔들림이므로 모두 남겨, 그만큼 재생을 늦춥니다. 길게 막혔던 묶음은 앞의 늦은 것까지
+        // 남기면 재생 목표가 막히기 직전으로 끌려가서, 그 기록이 창에서 빠질 때까지 상대를 늦게 그리다가 한 번에 건너뜁니다.
+        // 그때는 제때 온 마지막 것만 남깁니다.
+        let (len, first) = self.burst;
+        if t - first > self.params.snap_ticks {
+            let keep = self.arrivals.len().saturating_sub(len);
+            self.arrivals.truncate(keep);
+            self.arrivals.push_back((now_ms, t));
+            self.burst.0 = 1;
         }
-        self.arrivals.push_back((now_ms, tick as f64));
         while let Some(&(t, _)) = self.arrivals.front() {
             if now_ms - t > self.params.arrival_window_ms && self.arrivals.len() > 1 {
                 self.arrivals.pop_front();
@@ -361,6 +374,51 @@ mod tests {
         p.advance(now + 10.0, 10.0, 1.0 / tick_ms, delay, Some(300));
         let after = p.tick().unwrap();
         assert!(after - before <= 10.0 / tick_ms * 1.1 + 1e-9);
+    }
+
+    /// 30Hz 상태가 `every_ms`마다 `stall_ms` 동안 막혔다 한꺼번에 오는 연결을 60fps로 재생할 때, 재생 시각이 가장 새
+    /// 상태를 앞질러 상대가 멈춰 있는 프레임의 비율
+    fn starved_ratio(every_ms: f64, stall_ms: f64) -> f64 {
+        let mut p = playback();
+        let tick_ms = 1000.0 / 30.0;
+        let rate = 1.0 / tick_ms;
+        let arrive = |tick: u64| {
+            let sent = tick as f64 * tick_ms + 75.0;
+            let phase = sent % every_ms;
+            if phase < stall_ms {
+                sent - phase + stall_ms
+            } else {
+                sent
+            }
+        };
+        let (mut next, mut newest, mut last) = (0u64, None, 0.0);
+        let (mut frames, mut starved) = (0u32, 0u32);
+        for frame in 0..(30 * 60) {
+            let now = f64::from(frame) * 1000.0 / 60.0;
+            while arrive(next) <= now {
+                p.on_state(next, arrive(next));
+                newest = Some(next);
+                next += 1;
+            }
+            p.advance(now, now - last, rate, 3.0, newest);
+            last = now;
+            if now > 5000.0 {
+                frames += 1;
+                if let (Some(t), Some(n)) = (p.tick(), newest)
+                    && t > n as f64
+                {
+                    starved += 1;
+                }
+            }
+        }
+        f64::from(starved) / f64::from(frames)
+    }
+
+    #[test]
+    fn short_stalls_are_smoothed_by_playing_later() {
+        assert_eq!(starved_ratio(1000.0, 0.0), 0.0);
+        let r = starved_ratio(1000.0, 150.0);
+        assert!(r < 0.01, "멈춘 프레임 {:.2}%", r * 100.0);
     }
 
     #[test]

@@ -7,6 +7,9 @@ pub mod interp;
 pub mod predict;
 pub mod render;
 
+/// 네이티브와 WebAssembly의 결과를 비교하는 시나리오. `client-wasm`은 `client-core`에만 의존하므로 여기서 내보냅니다.
+pub use shared::scenario;
+
 use clock::{Playback, PlaybackParams, RateEstimator, RateParams, ServerClock};
 use interp::Interpolator;
 use predict::{PredictionStats, Predictor};

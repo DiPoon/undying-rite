@@ -75,7 +75,7 @@ pub fn determinism_line(
     seed: u32,
     ticks: u32,
 ) -> Result<String, JsError> {
-    shared::scenario::run(balance_toml, map_text, u64::from(seed), ticks)
+    client_core::scenario::run(balance_toml, map_text, u64::from(seed), ticks)
         .map(|r| r.to_line())
         .map_err(|e| JsError::new(&e))
 }

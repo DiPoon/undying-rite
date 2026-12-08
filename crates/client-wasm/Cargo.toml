@@ -9,7 +9,6 @@ workspace = true
 
 [dependencies]
 client-core = { version = "0.1.0", path = "../client-core" }
-shared = { version = "0.1.0", path = "../shared" }
 wasm-bindgen = "0.2.130"
 
 [lib]

@@ -90,6 +90,8 @@ pub struct InputQueue {
     substitutes: u32,
     extra: usize,
     grow_pending: bool,
+    /// 늘린 칸을 줄인 뒤, 실제 대기열도 한 칸 줄일 차례인지
+    shed: bool,
     /// 서버가 건너뛴 틱 수. 그동안 실제 시간은 흘렀고 입력도 도착했으므로, 이만큼은 여유분 없이 더 따라잡을 수 있습니다.
     /// 서버가 밀린 경우에만 주고, 클라이언트가 시점을 고를 수 있는 다시 채우기에는 주지 않습니다.
     /// 건너뛴 직후 이어지는 따라잡기에만 쓰고, 둘째 입력을 쓰지 않은 틱이 한 번이라도 오면 버립니다.
@@ -158,6 +160,9 @@ impl InputQueue {
             if self.extra > 0 {
                 self.extra -= 1;
                 self.stats.shrinks += 1;
+                // 목표만 줄이면 따라잡기는 하나 꺼낸 뒤에도 목표보다 길 때만 동작하므로, 대기열은 늘린 한 칸이 남은 채
+                // 계속 한 틱 늦게 적용됩니다. 한 번은 처음 채운 뒤의 깊이(목표보다 한 칸 얕음)까지 내려가게 합니다.
+                self.shed = true;
             }
             self.quiet_since = self.ticks;
             // 조용했으므로 예전 대신 쓰기로 남은 늘릴 준비는 버립니다. 남겨 두면 한참 움직이다 멈췄을 때 늘리자마자
@@ -190,6 +195,9 @@ impl InputQueue {
             // 칸을 쓰지 않는 틱. 상태가 바뀌지 않으므로 클라이언트 예측과 어긋나지 않고 버퍼만 한 칸 늘어납니다.
             self.grow_pending = false;
             self.skipped_allowance = 0;
+            // 조용한 시간을 늘린 때부터 셉니다. 앞선 대신 쓰기부터 세면 늘리자마자 도로 줄일 수 있습니다.
+            self.quiet_since = self.ticks;
+            self.shed = false;
             self.extra += 1;
             self.stats.grows += 1;
             self.stats.extra_buffer = self.extra;
@@ -197,6 +205,11 @@ impl InputQueue {
         }
 
         let target = self.target(p);
+        let floor = if self.shed {
+            target.saturating_sub(1)
+        } else {
+            target
+        };
         let mut out = Vec::new();
         while out.len() < p.max_per_tick {
             let has_credit = self.credit >= CREDIT_UNIT;
@@ -204,7 +217,7 @@ impl InputQueue {
             if !has_credit && !use_allowance {
                 break;
             }
-            if !out.is_empty() && self.queue.len() <= target {
+            if !out.is_empty() && self.queue.len() <= floor {
                 break;
             }
             let Some((seq, input)) = self.queue.pop_front() else {
@@ -222,6 +235,8 @@ impl InputQueue {
         }
         if out.len() < 2 {
             self.skipped_allowance = 0;
+        } else {
+            self.shed = false;
         }
         if out.is_empty() {
             if !self.queue.is_empty() {
@@ -244,6 +259,7 @@ impl InputQueue {
             } else {
                 self.stats.rebuffers += 1;
                 self.primed = false;
+                self.shed = false;
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
                 out.push(self.last_input);
@@ -420,11 +436,76 @@ mod tests {
         }
         assert_eq!(q.stats.extra_buffer, 0);
         assert_eq!(q.stats.shrinks, 1);
-        assert!(
-            q.len() <= p.buffer_target + 1,
-            "늘렸던 칸이 따라잡기로 줄어듦: {}",
-            q.len()
+        assert_eq!(
+            q.len(),
+            p.buffer_target - 1,
+            "늘렸던 칸이 따라잡기로 줄어듦"
         );
+    }
+
+    #[test]
+    fn queue_returns_to_its_depth_after_growing_and_shrinking() {
+        let mut p = params();
+        p.buffer_target = 3;
+        let mut q = InputQueue::default();
+        let mut seq = 0;
+        // 멈춰 서 있는 플레이어. `arrive`번 칸의 입력이 이번 틱에 옵니다.
+        let mut step = |q: &mut InputQueue, arrive: u32| {
+            for _ in 0..arrive {
+                seq += 1;
+                q.push(seq, input(0), &p);
+            }
+            q.take_for_tick(&p, |_| true);
+        };
+        step(&mut q, 3);
+        for _ in 0..20 {
+            step(&mut q, 1);
+        }
+        assert_eq!(q.len(), 2, "하나 쓴 뒤의 정상 깊이");
+        // 입력이 3틱 막혔다 한꺼번에 옴 → 대신 쓰기 → 버퍼를 늘림
+        step(&mut q, 0);
+        step(&mut q, 0);
+        step(&mut q, 0);
+        step(&mut q, 4);
+        for _ in 0..20 {
+            step(&mut q, 1);
+        }
+        assert_eq!((q.stats.grows, q.len()), (1, 3), "{:?}", q.stats);
+        // 조용한 시간이 지나 줄인 뒤에는 대기열도 원래 깊이로 돌아옵니다.
+        for _ in 0..(p.shrink_after_ticks + 200) {
+            step(&mut q, 1);
+        }
+        assert_eq!(
+            (q.stats.shrinks, q.stats.catchup_ticks, q.len()),
+            (1, 1, 2),
+            "{:?}",
+            q.stats
+        );
+    }
+
+    #[test]
+    fn a_late_grow_starts_its_own_quiet_period() {
+        let p = params();
+        let mut q = InputQueue::default();
+        q.push(1, input(1), &p);
+        q.push(2, input(1), &p);
+        take(&mut q, &p);
+        take(&mut q, &p);
+        take(&mut q, &p); // 3번 칸을 대신 씀 → 늘릴 준비
+        let mut seq = 3;
+        let mut step = |q: &mut InputQueue, still: bool| {
+            seq += 1;
+            q.push(seq, input(1), &p);
+            q.take_for_tick(&p, |_| still);
+        };
+        // 조용한 시간이 거의 다 지난 뒤 멈춰 서면 버퍼를 늘립니다. 그때부터 다시 조용한 시간을 세므로 바로 줄이지 않습니다.
+        for _ in 0..(p.shrink_after_ticks - 7) {
+            step(&mut q, false);
+        }
+        for _ in 0..30 {
+            step(&mut q, true);
+        }
+        assert_eq!((q.stats.grows, q.stats.shrinks), (1, 0), "{:?}", q.stats);
     }
 
     #[test]

@@ -25,7 +25,10 @@ export class Input {
     });
     // 창이 포커스를 잃거나 컨텍스트 메뉴가 열려 있으면 keyup을 받지 못하므로 모두 뗀 것으로 칩니다.
     window.addEventListener('blur', () => this.held.clear());
-    window.addEventListener('contextmenu', () => this.held.clear());
+    window.addEventListener('contextmenu', (e) => {
+      // 게임 화면에서는 아래에서 메뉴를 막아 keyup이 정상으로 오므로 지우지 않습니다.
+      if (!e.defaultPrevented) this.held.clear();
+    });
     target.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.held.clear();

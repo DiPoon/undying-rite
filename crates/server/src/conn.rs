@@ -182,7 +182,13 @@ async fn join_room(
     for _ in 0..JOIN_ATTEMPTS {
         let existing = {
             let rooms = rooms.lock().unwrap_or_else(|e| e.into_inner());
-            rooms.get(code).cloned()
+            match rooms.get(code) {
+                // 거절할 입장에 설정과 맵 파일을 읽지 않도록 먼저 확인합니다.
+                None if rooms.len() >= app.net().max_rooms as usize => {
+                    return Err(too_many_rooms(conn_id, code, rooms.len()));
+                }
+                h => h.cloned(),
+            }
         };
         let handle = match existing {
             Some(h) => h,
@@ -206,12 +212,9 @@ async fn join_room(
                 match rooms.get(code) {
                     Some(h) => h.clone(),
                     None => {
+                        // 설정을 읽는 사이에 다른 연결들이 방을 만들었을 수 있습니다.
                         if rooms.len() >= app.net().max_rooms as usize {
-                            crate::log!(
-                                "[연결 {conn_id}] 방 {code}를 만들지 않음: 이미 방이 {}개 (net.max_rooms)",
-                                rooms.len()
-                            );
-                            return Err(RejectReason::ServerError);
+                            return Err(too_many_rooms(conn_id, code, rooms.len()));
                         }
                         let id = app.next_id();
                         let idle_close = Duration::from_secs_f64(app.net().room_idle_close);
@@ -257,6 +260,11 @@ async fn join_room(
         "[연결 {conn_id}] 방 {code}: 입장을 {JOIN_ATTEMPTS}번 시도했지만 방이 닫히는 중이거나 응답하지 않아 모두 실패함"
     );
     Err(RejectReason::ServerError)
+}
+
+fn too_many_rooms(conn_id: u64, code: &str, rooms: usize) -> RejectReason {
+    crate::log!("[연결 {conn_id}] 방 {code}를 만들지 않음: 이미 방이 {rooms}개 (net.max_rooms)");
+    RejectReason::ServerError
 }
 
 /// 방 태스크가 `close()`를 거치지 않고 끝났으면(패닉 등) 맵에 죽은 핸들이 남아, 그대로 두면 서버를 다시 띄울

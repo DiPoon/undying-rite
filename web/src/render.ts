@@ -55,6 +55,8 @@ export class Renderer {
         antialias: true,
         autoDensity: true,
         resolution: window.devicePixelRatio || 1,
+        // PixiJS의 ticker는 이 앱의 프레임보다 먼저 돌아 늘 한 프레임 전 상태를 그리므로, draw()에서 직접 그립니다.
+        autoStart: false,
       });
     } catch (e) {
       // 반쯤 초기화된 렌더러를 남기지 않습니다. 초기화에 실패한 뒤의 정리도 실패할 수 있어 그 오류는 버립니다.
@@ -132,5 +134,6 @@ export class Renderer {
         this.labels.delete(id);
       }
     }
+    this.app.render();
   }
 }
