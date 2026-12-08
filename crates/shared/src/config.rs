@@ -137,7 +137,7 @@ impl std::error::Error for ConfigError {}
 const MESSAGE_RATE_MARGIN: f64 = 1.5;
 /// 미확인 입력 보관 한도가 최대 지연에서 필요한 수보다 이만큼은 커야 합니다.
 const PENDING_MARGIN: f64 = 1.5;
-/// 송신 대기열 검사의 여유 비율
+/// 흔들린 지연이 앞 메시지 때문에 더 늦춰지는 것과, 상태·지연 측정 응답 말고도 나가는 메시지(명단 등)를 받으려고 둔 여유
 const SEND_QUEUE_MARGIN: f64 = 1.5;
 
 struct RangeCheck(Vec<String>);
@@ -253,6 +253,17 @@ impl BalanceConfig {
         );
         c.f("client.correction_snap", cl.correction_snap, 0.001, 100.0);
         c.u("client.max_catchup_ticks", cl.max_catchup_ticks, 1, 120);
+        // 서버가 감당하는 가장 긴 멈춤(늘린 버퍼 + 대신 쓰기)을 한 번에 따라잡을 수 있어야 합니다. 모자라면 멈춘 시간을 버려
+        // 서버 대기열이 목표보다 얕아지고 대신 쓰기가 잦아집니다. 큰 값이어도 넘치지 않게 u64로 더합니다.
+        let longest = u64::from(n.input_buffer_target)
+            + u64::from(n.input_buffer_grow_max)
+            + u64::from(n.input_max_substitute);
+        if u64::from(cl.max_catchup_ticks) < longest {
+            c.0.push(format!(
+                "client.max_catchup_ticks = {}는 net.input_buffer_target + net.input_buffer_grow_max + net.input_max_substitute = {longest} 이상이어야 합니다",
+                cl.max_catchup_ticks
+            ));
+        }
         c.u(
             "client.max_pending_inputs",
             cl.max_pending_inputs,
@@ -326,8 +337,9 @@ impl BalanceConfig {
     }
 
     /// 실제로 쓰이는 송신 대기열(`running.send_queue_max`)이 가장 긴 주입 지연과 밀린 틱을 몰아 보내는 것을 견디는지.
-    /// 지연선은 들어오는 채널과 지연 중인 대기열이 각각 `send_queue_max`개를 담고, 다 차면 방이 그 플레이어를 내보내므로
-    /// 모자라면 정상 연결도 쫓겨납니다. `check_message_limit`처럼 시작 때의 연결 제한값으로 검사합니다.
+    /// 지연선은 메시지를 들어오는 채널에서 꺼낼 때 도착 시각을 정하므로, 편도 지연 동안 보낸 메시지는 지연 중인 대기열
+    /// (`send_queue_max`개) 하나가 모두 담아야 합니다. 모자라면 들어오는 채널까지 밀려 차고, 방이 그 플레이어를 내보내므로
+    /// 정상 연결도 쫓겨납니다. `check_message_limit`처럼 시작 때의 연결 제한값으로 검사합니다.
     pub fn check_send_queue(&self, running: &NetSection) -> Result<(), String> {
         let one_way_max_s = f64::from(
             crate::protocol::MAX_INJECTED_RTT_MS + crate::protocol::MAX_INJECTED_JITTER_MS,
@@ -335,7 +347,7 @@ impl BalanceConfig {
             / 1000.0;
         // 서버가 한 연결에 초당 보내는 수: 틱마다 상태, 그리고 지연 측정마다 응답
         let per_second = f64::from(self.sim.tick_rate) + 1.0 / self.client.ping_interval;
-        let in_delay = one_way_max_s * per_second / 2.0;
+        let in_delay = one_way_max_s * per_second;
         let burst = f64::from(self.net.max_catchup_ticks);
         let required = libm::ceil(in_delay.max(burst) * SEND_QUEUE_MARGIN);
         if f64::from(running.send_queue_max) < required {
@@ -468,8 +480,23 @@ mod tests {
     }
 
     #[test]
+    fn catch_up_must_cover_the_longest_stall_the_server_absorbs() {
+        let text = REAL.replace("max_catchup_ticks = 11 ", "max_catchup_ticks = 10 ");
+        match BalanceConfig::from_toml_str(&text) {
+            Err(ConfigError::OutOfRange(items)) => {
+                assert!(
+                    items.iter().any(|m| m.contains("client.max_catchup_ticks")),
+                    "{items:?}"
+                );
+            }
+            other => panic!("교차 검사 오류가 나야 합니다: {other:?}"),
+        }
+    }
+
+    #[test]
     fn send_queue_must_cover_injected_delay_and_catch_up() {
-        let small = REAL.replace("send_queue_max = 256", "send_queue_max = 8");
+        // 리뷰에서 실제 지연선으로 쫓겨나는 것을 확인한 값
+        let small = REAL.replace("send_queue_max = 256", "send_queue_max = 40");
         let burst = REAL
             .replace("send_queue_max = 256", "send_queue_max = 64")
             .replace("max_catchup_ticks = 5 ", "max_catchup_ticks = 60 ");

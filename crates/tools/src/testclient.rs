@@ -15,11 +15,15 @@ const NODELAY: bool = true;
 /// 브라우저의 requestAnimationFrame 간격 (60Hz)
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// 이동 거리를 비교할 때 빼는 시작 구간
+pub const DISTANCE_WARMUP: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone, Copy)]
 pub enum Pattern {
     /// 0.3~1.5초마다 무작위 방향(멈춤 포함)으로 바꿉니다.
     RandomWalk { seed: u64 },
-    /// 오른쪽과 왼쪽을 `half_period_ms`마다 번갈아 누릅니다. 벽에 닿지 않는 거리 비교에 씁니다.
+    /// 오른쪽과 왼쪽을 `half_period_ms`마다 번갈아 누릅니다. 이동 거리 비교에 씁니다. 시작 지점이 왼쪽 벽 옆이라
+    /// 첫 왼쪽 이동이 벽에 막힐 수 있으므로, 비교할 때는 시작 구간(`DISTANCE_WARMUP`)을 뺍니다.
     Shuttle { half_period_ms: u64 },
 }
 
@@ -72,6 +76,8 @@ pub struct Outcome {
     pub disconnected: Option<String>,
     pub errors: Vec<String>,
     pub joined: bool,
+    /// 시작 구간(`DISTANCE_WARMUP`)이 끝났을 때까지 서버가 확정한 이동 거리
+    pub warmup_distance_m: Option<f64>,
     /// 이어진 두 프레임 사이의 가장 긴 간격. 60Hz의 16.7ms보다 크게 길면 이 프로세스가 CPU를 제때 받지 못한 것입니다.
     pub max_frame_gap_ms: f64,
 }
@@ -147,6 +153,9 @@ pub async fn run_client(
                     out.max_frame_gap_ms = out.max_frame_gap_ms.max((frame_at - prev).as_secs_f64() * 1000.0);
                 }
                 last_frame = Some(frame_at);
+                if out.warmup_distance_m.is_none() && frame_at - start >= DISTANCE_WARMUP {
+                    out.warmup_distance_m = Some(client.report().server_distance_m);
+                }
                 let t = now_ms();
                 let (u, d, l, r) = driver.keys(t);
                 client.set_keys(u, d, l, r);
@@ -170,7 +179,7 @@ pub async fn run_client(
     out
 }
 
-/// 입력을 정상의 두 배 속도(60Hz)로 보내는 클라이언트. 예측 없이 서버가 확정한 위치의 이동 거리만 잽니다.
+/// 입력을 정상의 두 배 속도(60Hz)로 보내는 클라이언트. 예측 없이 서버가 확정한 위치의 이동 거리를 시작 구간 뒤부터 잽니다.
 pub async fn run_fast_sender(
     url: String,
     room: String,
@@ -208,7 +217,9 @@ pub async fn run_fast_sender(
                 Some(Ok(Message::Text(t))) => {
                     if let Ok(ServerMsg::State { me: Some(me), .. }) = protocol::decode_server(t.as_str()) {
                         spawned = true;
-                        if let Some(p) = last_pos {
+                        if let Some(p) = last_pos
+                            && start.elapsed() >= DISTANCE_WARMUP
+                        {
                             distance += p.distance(me.pos);
                         }
                         last_pos = Some(me.pos);

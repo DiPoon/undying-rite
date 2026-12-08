@@ -19,7 +19,9 @@ export class Input {
       }
     });
     window.addEventListener('keyup', (e) => {
-      this.held.delete(e.code);
+      // macOS는 Cmd를 누른 동안 뗀 키의 keyup을 보내지 않으므로, Cmd를 떼면 모두 뗀 것으로 칩니다.
+      if (e.key === 'Meta') this.held.clear();
+      else this.held.delete(e.code);
     });
     // 창이 포커스를 잃으면 keyup을 받지 못하므로 모두 뗀 것으로 칩니다.
     window.addEventListener('blur', () => this.held.clear());

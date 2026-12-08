@@ -944,7 +944,7 @@ mod tests {
     #[test]
     fn catch_up_uses_the_buffer_the_server_reports() {
         // 310ms(9~10틱) 멈춤. 서버가 버퍼를 3칸으로 두면 다시 채우는 중이라 4 + 3개만 만들고, 7칸으로 늘려 두었으면
-        // 아직 다시 채우는 중이 아니라 한 번에 만드는 상한(8개)까지 만듭니다.
+        // 아직 다시 채우는 중이 아니라 밀린 만큼 모두 만듭니다.
         let sent_after_gap = |target: u32| {
             let mut c = joined_client();
             c.on_message(&state_with_target(1, 0, target), 0.0).unwrap();
@@ -958,7 +958,8 @@ mod tests {
             move_x_of(&c.update(now)).len()
         };
         assert_eq!(sent_after_gap(3), 7);
-        assert_eq!(sent_after_gap(7), 8);
+        let n = sent_after_gap(7);
+        assert!((9..=10).contains(&n), "보낸 입력 {n}개");
     }
 
     #[test]

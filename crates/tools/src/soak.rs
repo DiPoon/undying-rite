@@ -1,7 +1,7 @@
 //! M0 자동 확인: 지연 속에서 테스트 클라이언트 여럿을 돌려 예측 오차, 연결 안정성, 서버 틱 분포,
 //! 입력을 빨리 보내는 클라이언트의 이동 거리를 확인합니다.
 
-use crate::testclient::{Outcome, Pattern, run_client, run_fast_sender};
+use crate::testclient::{DISTANCE_WARMUP, Outcome, Pattern, run_client, run_fast_sender};
 use client_core::predict::ONE_CM;
 use server::lag::LagSpec;
 use server::room::RoomReport;
@@ -24,6 +24,8 @@ const SKEW_ROOM: &str = "SKEW";
 const SKEWS: [f64; 2] = [1.025, 0.975];
 /// 입력 두 배 클라이언트가 정상 클라이언트보다 더 멀리 갈 수 있는 비율의 상한 (milestones.md M0)
 const SPEED_RATIO_LIMIT: f64 = 1.05;
+/// 두 배 클라이언트가 이보다 덜 움직이면 입력이 버려지는 것이므로 판정할 수 없습니다.
+const SPEED_RATIO_FLOOR: f64 = 0.9;
 /// 받은 상태 수가 이론값(초 × 틱레이트)의 이 비율보다 적으면 무언가 멈춘 것입니다.
 const MIN_STATE_RATIO: f64 = 0.9;
 const SHUTTLE_HALF_PERIOD_MS: u64 = 1000;
@@ -242,18 +244,28 @@ pub fn run(opts: SoakOptions) -> Result<bool, String> {
     let speed_pass;
     match (&normal, &fast) {
         (Ok(n), Ok((fast_m, fast_err))) => {
-            let normal_m = n.report.server_distance_m;
-            let ratio = if normal_m > 0.0 {
-                fast_m / normal_m
-            } else {
-                f64::INFINITY
-            };
+            // 시작 구간이 끝나기 전에 끝난 실행은 잰 거리가 없으므로 실패합니다.
+            let normal_m = n
+                .warmup_distance_m
+                .map_or(0.0, |w| n.report.server_distance_m - w);
+            let warmup = DISTANCE_WARMUP.as_secs();
+            let measured = normal_m > 0.0;
+            let ratio = fast_m / normal_m;
             speed_pass = n.disconnected.is_none()
                 && fast_err.is_none()
-                && normal_m > 0.0
-                && ratio <= SPEED_RATIO_LIMIT;
+                && measured
+                && (SPEED_RATIO_FLOOR..=SPEED_RATIO_LIMIT).contains(&ratio);
+            let measure = if measured {
+                format!(
+                    "{warmup}초 뒤부터 정상 {normal_m:.2}m, 두 배 {fast_m:.2}m, 비율 {ratio:.4} (기준 {SPEED_RATIO_FLOOR}~{SPEED_RATIO_LIMIT})"
+                )
+            } else {
+                format!(
+                    "시작 구간 {warmup}초 뒤에 잰 이동이 없어 판정할 수 없음 (--secs를 더 길게)"
+                )
+            };
             speed_detail = format!(
-                "정상 {normal_m:.2}m, 두 배 {fast_m:.2}m, 비율 {ratio:.4} (기준 {SPEED_RATIO_LIMIT} 이하){}{}",
+                "{measure}{}{}",
                 n.disconnected
                     .as_ref()
                     .map_or(String::new(), |d| format!(", 정상 끊김: {d}")),
@@ -278,7 +290,7 @@ pub fn run(opts: SoakOptions) -> Result<bool, String> {
         }
     }
     checks.push(Check {
-        name: "입력을 두 배로 보내도 5% 넘게 멀리 가지 못함".into(),
+        name: "입력을 두 배로 보내도 정상의 0.9~1.05배만 움직임".into(),
         pass: speed_pass,
         detail: speed_detail,
     });
