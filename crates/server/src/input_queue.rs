@@ -17,6 +17,7 @@
 
 use serde::Serialize;
 use shared::BalanceConfig;
+use shared::protocol::{MAX_INJECTED_JITTER_MS, MAX_INJECTED_RTT_MS};
 use shared::sim::CharacterInput;
 use std::collections::VecDeque;
 
@@ -32,6 +33,8 @@ pub struct QueueParams {
     pub max_per_tick: usize,
     pub max_substitute: u32,
     pub queue_max: usize,
+    /// 건너뛴 틱의 허용량을 쓸 수 있는 시간 (틱)
+    allowance_ticks: u64,
     credit_gain: i64,
     credit_cap: i64,
 }
@@ -46,6 +49,11 @@ impl QueueParams {
             max_per_tick: n.input_max_per_tick as usize,
             max_substitute: n.input_max_substitute,
             queue_max: n.input_queue_max as usize,
+            // 지연을 주입한 연결에서는 멈췄던 동안의 입력이 서버가 풀린 뒤 편도 지연만큼 더 지나야 옵니다. 그때까지 대신
+            // 쓰는 칸도 있으므로 가장 긴 주입 지연에 그만큼을 더합니다.
+            allowance_ticks: (f64::from(MAX_INJECTED_RTT_MS + MAX_INJECTED_JITTER_MS) / 2000.0
+                * f64::from(cfg.sim.tick_rate)) as u64
+                + u64::from(n.input_max_substitute),
             credit_gain: CREDIT_UNIT + (n.input_drift_allowance * CREDIT_UNIT as f64) as i64,
             credit_cap: ((n.input_burst * CREDIT_UNIT as f64) as i64).max(CREDIT_UNIT),
         }
@@ -94,9 +102,11 @@ pub struct InputQueue {
     shed: bool,
     /// 서버가 건너뛴 틱 수. 그동안 실제 시간은 흘렀고 입력도 도착했으므로, 이만큼은 여유분 없이 더 따라잡을 수 있습니다.
     /// 서버가 밀린 경우에만 주고, 클라이언트가 시점을 고를 수 있는 다시 채우기에는 주지 않습니다.
-    /// 건너뛴 직후 이어지는 따라잡기에만 쓰고, 둘째 입력을 쓰지 않은 틱이 한 번이라도 오면 버립니다.
-    /// 남겨 두면 클라이언트가 대기열을 목표 근처로 묶어 두었다가 원하는 시점에 몰아 보내 순간 속도를 두 배로 낼 수 있습니다.
+    /// `allowance_until`을 지나거나 다시 채우기로 들어가면 버립니다. 시간을 두지 않으면 클라이언트가 대기열을 목표 근처로
+    /// 묶어 두었다가 원하는 시점에 몰아 보내 순간 속도를 두 배로 낼 수 있습니다. 틱마다의 사용 패턴으로 일찍 버리지 않는 것은,
+    /// 지연을 주입한 연결에서는 멈췄던 동안의 입력이 편도 지연만큼 늦게 와서 그 전에 버리면 수십 초 동안 늦게 적용되기 때문입니다.
     skipped_allowance: u64,
+    allowance_until: u64,
     ticks: u64,
     quiet_since: u64,
     pub stats: QueueStats,
@@ -123,10 +133,10 @@ impl InputQueue {
 
     /// 서버 틱 루프가 밀려서 `n`틱을 건너뛰었을 때 부릅니다.
     pub fn skip_ticks(&mut self, n: u64, p: &QueueParams) {
-        self.skipped_allowance = self
-            .skipped_allowance
-            .saturating_add(n)
-            .min(p.queue_max as u64);
+        let n = n.min(p.queue_max as u64);
+        self.skipped_allowance = (self.skipped_allowance + n).min(p.queue_max as u64);
+        // 밀린 입력을 한 틱에 하나씩 더 쓰는 데 드는 시간(`n`틱)까지 더합니다.
+        self.allowance_until = self.ticks + p.allowance_ticks + n;
     }
 
     /// 마지막으로 쓴 칸의 일련번호
@@ -148,13 +158,19 @@ impl InputQueue {
     }
 
     /// 이번 틱에 적용할 입력들. 언제나 하나 이상입니다.
+    /// `backlog`는 서버가 밀려서 이 틱에 이어 곧바로 돌릴 틱 수입니다. 그동안 온 입력이 이미 대기열에 들어 있으므로,
+    /// 그 틱들이 쓸 몫까지 넘을 때만 하나 더 씁니다.
     /// `is_noop(input)`은 그 입력을 지금 한 번 더 적용해도 캐릭터 상태가 그대로인지 알려 줍니다.
     pub fn take_for_tick(
         &mut self,
         p: &QueueParams,
+        backlog: usize,
         is_noop: impl Fn(&CharacterInput) -> bool,
     ) -> Vec<CharacterInput> {
         self.ticks += 1;
+        if self.ticks > self.allowance_until {
+            self.skipped_allowance = 0;
+        }
         self.credit = (self.credit + p.credit_gain).min(p.credit_cap);
         if self.ticks - self.quiet_since > p.shrink_after_ticks {
             if self.extra > 0 {
@@ -195,7 +211,6 @@ impl InputQueue {
         if self.grow_pending && self.extra < p.buffer_grow_max && is_noop(&self.last_input) {
             // 칸을 쓰지 않는 틱. 상태가 바뀌지 않으므로 클라이언트 예측과 어긋나지 않고 버퍼만 한 칸 늘어납니다.
             self.grow_pending = false;
-            self.skipped_allowance = 0;
             // 조용한 시간을 늘린 때부터 셉니다. 앞선 대신 쓰기부터 세면 늘리자마자 도로 줄일 수 있습니다.
             self.quiet_since = self.ticks;
             self.shed = false;
@@ -218,7 +233,7 @@ impl InputQueue {
             if !has_credit && !use_allowance {
                 break;
             }
-            if !out.is_empty() && self.queue.len() <= floor {
+            if !out.is_empty() && self.queue.len() <= floor + backlog {
                 break;
             }
             let Some((seq, input)) = self.queue.pop_front() else {
@@ -234,9 +249,7 @@ impl InputQueue {
             self.substitutes = 0;
             out.push(input);
         }
-        if out.len() < 2 {
-            self.skipped_allowance = 0;
-        } else {
+        if out.len() > 1 {
             self.shed = false;
         }
         if out.is_empty() {
@@ -260,6 +273,7 @@ impl InputQueue {
             } else {
                 self.stats.rebuffers += 1;
                 self.primed = false;
+                self.skipped_allowance = 0;
                 self.shed = false;
                 self.last_input.move_x = 0;
                 self.last_input.move_y = 0;
@@ -295,7 +309,7 @@ mod tests {
 
     /// 움직이는 중이라 어떤 입력도 상태를 바꾸는 경우
     fn take(q: &mut InputQueue, p: &QueueParams) -> Vec<CharacterInput> {
-        q.take_for_tick(p, |_| false)
+        q.take_for_tick(p, 0, |_| false)
     }
 
     #[test]
@@ -392,7 +406,7 @@ mod tests {
         assert_eq!(q.ack(), 4);
         assert_eq!(q.stats.grows, 0);
         // 멈춰 서서 한 틱을 더 넣어도 상태가 그대로일 때 칸을 쓰지 않는 틱을 넣습니다.
-        assert_eq!(q.take_for_tick(&p, |_| true), vec![input(0)]);
+        assert_eq!(q.take_for_tick(&p, 0, |_| true), vec![input(0)]);
         assert_eq!(q.ack(), 4, "칸을 쓰지 않음");
         assert_eq!(q.stats.grows, 1);
         assert_eq!(q.stats.extra_buffer, 1);
@@ -407,7 +421,7 @@ mod tests {
         q.push(2, input(0), &p);
         // 멈춰 서 있는 플레이어의 입력이 버퍼를 다 쓴 뒤 한동안 오지 않습니다.
         for _ in 0..12 {
-            q.take_for_tick(&p, |_| true);
+            q.take_for_tick(&p, 0, |_| true);
         }
         assert_eq!(q.stats.grows, 1, "{:?}", q.stats);
         assert_eq!(q.stats.extra_buffer, 1);
@@ -429,7 +443,7 @@ mod tests {
         take(&mut q, &p);
         take(&mut q, &p); // 대신 쓰기
         push(&mut q, 2);
-        q.take_for_tick(&p, |_| true); // 한 칸 늘림
+        q.take_for_tick(&p, 0, |_| true); // 한 칸 늘림
         assert_eq!(q.stats.extra_buffer, 1);
         for _ in 0..(p.shrink_after_ticks + 200) {
             push(&mut q, 1);
@@ -456,7 +470,7 @@ mod tests {
                 seq += 1;
                 q.push(seq, input(0), &p);
             }
-            q.take_for_tick(&p, |_| true);
+            q.take_for_tick(&p, 0, |_| true);
         };
         step(&mut q, 3);
         for _ in 0..20 {
@@ -495,7 +509,7 @@ mod tests {
                 *seq += 1;
                 q.push(*seq, input(0), &p);
             }
-            q.take_for_tick(&p, |_| true);
+            q.take_for_tick(&p, 0, |_| true);
         };
         step(&mut q, &mut seq, 3);
         for _ in 0..20 {
@@ -528,7 +542,7 @@ mod tests {
         let mut step = |q: &mut InputQueue, still: bool| {
             seq += 1;
             q.push(seq, input(1), &p);
-            q.take_for_tick(&p, |_| still);
+            q.take_for_tick(&p, 0, |_| still);
         };
         // 조용한 시간이 거의 다 지난 뒤 멈춰 서면 버퍼를 늘립니다. 그때부터 다시 조용한 시간을 세므로 바로 줄이지 않습니다.
         for _ in 0..(p.shrink_after_ticks - 7) {
@@ -555,7 +569,7 @@ mod tests {
         let mut step = |q: &mut InputQueue, still: bool| {
             seq += 1;
             q.push(seq, input(1), &p);
-            q.take_for_tick(&p, |_| still);
+            q.take_for_tick(&p, 0, |_| still);
         };
         for _ in 0..(p.shrink_after_ticks + 5) {
             step(&mut q, false);
@@ -584,7 +598,7 @@ mod tests {
         take(&mut q, &p);
         take(&mut q, &p); // 대신 쓰기
         push(&mut q, 2);
-        q.take_for_tick(&p, |_| true); // 한 칸 늘림 → 상한
+        q.take_for_tick(&p, 0, |_| true); // 한 칸 늘림 → 상한
         assert_eq!(q.stats.extra_buffer, 1);
         // 상한에서 또 대신 쓰기
         while !q.is_empty() {
@@ -594,7 +608,7 @@ mod tests {
         // 조용히 기다려 한 칸 줄어든 뒤, 멈춰 서 있어도 다시 늘지 않아야 함
         for _ in 0..(p.shrink_after_ticks + 50) {
             push(&mut q, 1);
-            q.take_for_tick(&p, |_| true);
+            q.take_for_tick(&p, 0, |_| true);
         }
         assert_eq!(q.stats.shrinks, 1);
         assert_eq!(q.stats.grows, 1, "{:?}", q.stats);
@@ -710,7 +724,7 @@ mod tests {
         take(&mut q, &p); // 대신 쓰기
         q.push(4, input(0), &p);
         q.push(5, input(0), &p);
-        q.take_for_tick(&p, |_| true); // 한 칸 늘림
+        q.take_for_tick(&p, 0, |_| true); // 한 칸 늘림
         assert_eq!(q.stats.extra_buffer, 1);
         while !q.is_empty() {
             take(&mut q, &p);
@@ -762,6 +776,82 @@ mod tests {
             push(&mut q, 1);
         }
         assert!(applied <= 31, "30틱 동안 입력 {applied}개 적용");
+    }
+
+    #[test]
+    fn allowance_survives_inputs_delayed_in_flight() {
+        // 지연을 주입한 연결: 서버가 10틱을 건너뛴 직후에는 그동안의 입력이 아직 오지 않아 대기열이 비어 있습니다.
+        let p = params();
+        let mut q = InputQueue::default();
+        let mut seq = 0;
+        let mut push = |q: &mut InputQueue, k: usize| {
+            for _ in 0..k {
+                seq += 1;
+                q.push(seq, input(1), &p);
+            }
+        };
+        push(&mut q, 2);
+        for _ in 0..50 {
+            take(&mut q, &p);
+            push(&mut q, 1);
+        }
+        while !q.is_empty() {
+            take(&mut q, &p);
+        }
+        q.skip_ticks(10, &p);
+        take(&mut q, &p); // 대신 쓰기
+        push(&mut q, 2); // 멈추기 전에 지연선에 있던 입력 (하나는 대신 쓴 칸의 것이라 버려짐)
+        take(&mut q, &p); // 남은 하나만 쓴 틱
+        push(&mut q, 12); // 멈췄던 동안의 입력이 편도 지연만큼 늦게 한꺼번에 옴
+        for _ in 0..15 {
+            take(&mut q, &p);
+            push(&mut q, 1);
+        }
+        assert!(
+            q.len() <= p.buffer_target + 1,
+            "대기열 {}: {:?}",
+            q.len(),
+            q.stats
+        );
+    }
+
+    #[test]
+    fn alternating_empty_and_burst_cannot_hoard_the_allowance() {
+        // 건너뛴 틱의 허용량을 받은 뒤, 한 틱 비우고 두 개 보내기를 되풀이해 허용량을 쥐고 있으려는 클라이언트
+        let p = params();
+        let mut q = InputQueue::default();
+        let mut seq = 0;
+        for _ in 0..2 {
+            seq += 1;
+            q.push(seq, input(1), &p);
+        }
+        for _ in 0..50 {
+            take(&mut q, &p);
+            seq += 1;
+            q.push(seq, input(1), &p);
+        }
+        while !q.is_empty() {
+            take(&mut q, &p);
+        }
+        q.skip_ticks(20, &p);
+        let ticks = 600;
+        let mut applied = 0usize;
+        for t in 0..ticks {
+            if t % 2 == 1 {
+                seq = q.ack();
+                for _ in 0..2 {
+                    seq += 1;
+                    q.push(seq, input(1), &p);
+                }
+            }
+            applied += take(&mut q, &p).len();
+        }
+        // 건너뛴 20틱(그동안 캐릭터는 멈춰 있었음)과 시계 오차 여유만큼만 더 움직입니다.
+        let limit = ticks as f64 * 1.01 + 20.0 + 2.0;
+        assert!(
+            applied as f64 <= limit,
+            "{ticks}틱 동안 {applied}개 (상한 {limit})"
+        );
     }
 
     #[test]

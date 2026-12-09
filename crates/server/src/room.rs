@@ -196,7 +196,11 @@ impl Room {
                         while let Ok(m) = rx.try_recv() {
                             self.handle(m);
                         }
-                        self.tick();
+                        // 이 틱에 이어 곧바로 돌릴 밀린 틱 수. 그 틱들의 입력도 방금 대기열에 들어갔습니다.
+                        let due = ((now - base).as_secs_f64() * tick_rate) as u64;
+                        let more = due.saturating_sub(scheduled + 1);
+                        let backlog = more.min(u64::from(net.max_catchup_ticks - ran - 1));
+                        self.tick(usize::try_from(backlog).unwrap_or(0));
                         scheduled += 1;
                         ran += 1;
                         if ran > 1 {
@@ -363,7 +367,8 @@ impl Room {
         }
     }
 
-    fn tick(&mut self) {
+    /// `backlog`는 이 틱에 이어 곧바로 돌릴 밀린 틱 수입니다.
+    fn tick(&mut self, backlog: usize) {
         let start = Instant::now();
         if let Some(prev) = self.last_tick_start {
             self.intervals.push((start - prev).as_micros() as u64);
@@ -389,7 +394,7 @@ impl Room {
                 };
                 PlayerInputs {
                     player: id,
-                    inputs: p.queue.take_for_tick(qp, is_noop),
+                    inputs: p.queue.take_for_tick(qp, backlog, is_noop),
                 }
             })
             .collect();
@@ -609,8 +614,8 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn catch_up_ticks_use_inputs_that_already_arrived() {
+    /// 한 틱에 하나씩 보내는 플레이어의 방을, `gap`틱마다 `late`틱 늦게 깨웁니다. 늦은 동안의 입력은 제때 도착해 있습니다.
+    async fn late_wakeups(late: u32, gap: u32, rounds: u32) -> QueueStats {
         let setup = Arc::new(
             Setup::load(
                 Path::new("../../config/balance.toml"),
@@ -649,24 +654,40 @@ mod tests {
             send(seq);
             tokio::time::advance(tick).await;
         }
-        // 방 태스크가 돌지 못하는 동안 입력 5개가 제때 도착하고, 그 뒤 방이 5틱 늦게 깨어납니다.
-        // 깨어날 때 타이머와 채널 중 어느 쪽이 먼저 처리될지는 실행마다 달라서, 여러 번 반복해야
-        // 고치기 전 동작이 우연히 통과하지 않습니다(8번일 때 6번 중 1번 통과).
-        for _ in 0..40 {
-            for _ in 0..5 {
+        for _ in 0..rounds {
+            for _ in 0..late {
                 seq += 1;
                 send(seq);
             }
-            tokio::time::advance(tick * 5).await;
-            for _ in 0..30 {
+            tokio::time::advance(tick * late).await;
+            for _ in 0..gap {
                 seq += 1;
                 send(seq);
                 tokio::time::advance(tick).await;
             }
         }
         let r = report(&h).await;
-        let q = &r.players[0].queue;
-        assert_eq!(q.starved_ticks, 0, "{q:?}");
-        assert_eq!(q.late, 0, "{q:?}");
+        r.players[0].queue.clone()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_ticks_use_inputs_that_already_arrived() {
+        // 깨어날 때 타이머와 채널 중 어느 쪽이 먼저 처리될지는 실행마다 달라서, 여러 번 반복해야
+        // 고치기 전 동작이 우연히 통과하지 않습니다(8번일 때 6번 중 1번 통과).
+        let q = late_wakeups(5, 30, 40).await;
+        assert_eq!((q.starved_ticks, q.late), (0, 0), "{q:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_wakeups_do_not_drain_the_buffer() {
+        // 밀린 틱을 돌리기 전에 그 틱들의 입력까지 들어와 있다고 첫 틱이 하나 더 쓰면, 버퍼가 한 칸씩 얕아집니다.
+        for late in [3, 4] {
+            let q = late_wakeups(late, 150, 8).await;
+            assert_eq!(
+                (q.starved_ticks, q.late, q.catchup_ticks),
+                (0, 0, 0),
+                "{late}틱 늦음: {q:?}"
+            );
+        }
     }
 }
