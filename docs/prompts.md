@@ -85,7 +85,7 @@ M1은 이 게임에서 가장 중요한 관문입니다. 탑다운에서 쫓고 
 ```
 docs/milestones.md의 M2(4인 라운드)를 진행해 주세요. M1의 추격은 제가 해 보고 계속하기로 했습니다.
 
-CLAUDE.md를 따라 docs/milestones.md의 진행 기록부터 읽고, docs/design.md 전체와 docs/architecture.md 4절, 5절, 8절, 9절을 읽어 주세요.
+CLAUDE.md를 따라 docs/milestones.md의 진행 기록부터 읽고, docs/design.md 전체와 docs/architecture.md 3절, 4절, 5절, 8절, 9절을 읽어 주세요.
 
 작업은 origin/main에서 딴 새 브랜치에서 하고, 첫 단계가 자동 확인을 통과하면 푸시해 PR을 열어 주세요. main에 합치는 것은 제가 합니다.
 
